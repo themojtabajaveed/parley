@@ -2,9 +2,9 @@
 
 A voice-agent prototype for the DocsDue workflow from the early-December 2026 Gemini hackathon build. Built with AI coding assistance.
 
-## Verified checks
+## Build-session checks
 
-On Dec 18, 2026, a fresh-unzip test run passed 117 tests, with 3 skipped. Ruff was clean.
+The Claude Code build session on Dec 18, 2026 reported 117 tests passed, 3 skipped, and Ruff clean. These checks have not been re-run from this Parley repository since that session.
 
 ## Not verified
 
