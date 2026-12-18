@@ -68,3 +68,37 @@ def test_non_loopback_host_accepted_only_when_allowlisted():
 def test_allowed_hosts_refuses_wildcards_and_non_hostnames(hosts):
     with pytest.raises(ValidationError):
         Settings(gemini_api_key=PLACEHOLDER_KEY, allowed_hosts=hosts, _env_file=None)
+
+
+def test_chirp_defaults_and_env_example_blank_means_no_auth(monkeypatch):
+    s = Settings(gemini_api_key=PLACEHOLDER_KEY, _env_file=None)
+    assert (s.chirp_username, s.chirp_password) == (None, None)
+    assert (s.chirp_client_id, s.chirp_period) == ("rehan-traders", "2026-11")
+    assert (s.chirp_max_sessions, s.chirp_slot_wait_s) == (4, 10.0)
+    monkeypatch.setenv("CHIRP_USERNAME", "")
+    monkeypatch.setenv("CHIRP_PASSWORD", "  ")
+    assert Settings(gemini_api_key=PLACEHOLDER_KEY, _env_file=None).chirp_username is None
+
+
+@pytest.mark.parametrize("pair", [{"chirp_username": "u"}, {"chirp_password": "p"}])
+def test_chirp_auth_needs_both_or_neither(pair):
+    with pytest.raises(ValidationError):
+        Settings(gemini_api_key=PLACEHOLDER_KEY, _env_file=None, **pair)
+
+
+def test_chirp_password_is_secret_and_username_has_no_colon():
+    s = Settings(gemini_api_key=PLACEHOLDER_KEY, chirp_username="u", chirp_password="p-x-9",
+                 _env_file=None)  # fmt: skip
+    assert "p-x-9" not in repr(s)
+    with pytest.raises(ValidationError):
+        Settings(gemini_api_key=PLACEHOLDER_KEY, chirp_username="a:b", chirp_password="p",
+                 _env_file=None)  # fmt: skip
+
+
+@pytest.mark.parametrize("bad", [
+    {"chirp_max_sessions": 0}, {"chirp_slot_wait_s": -1}, {"chirp_client_id": "Bad Id"},
+    {"chirp_period": "2026-13"},
+])  # fmt: skip
+def test_chirp_limits_and_defaults_are_validated(bad):
+    with pytest.raises(ValidationError):
+        Settings(gemini_api_key=PLACEHOLDER_KEY, _env_file=None, **bad)
