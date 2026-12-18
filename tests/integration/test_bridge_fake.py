@@ -217,7 +217,7 @@ async def test_full_hinglish_flow_propose_readback_haan_executes(settings, ledge
     async with Harness(settings, ledger, backend, clock, [s]) as h:
         await until(lambda: tool_responses(s))
         action_id = tool_responses(s)[0].response["action_id"]
-        assert "speak this readback aloud" in tool_responses(s)[0].response["instruction"].lower()
+        assert "say this readback sentence" in tool_responses(s)[0].response["instruction"].lower()
         clock.advance(1)
         h.guard.observe("agent", "Record karun: business bank statement. Confirm?")
         clock.advance(1)

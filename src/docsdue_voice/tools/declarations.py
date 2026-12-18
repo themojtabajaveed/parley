@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from google.genai import types
 
-KINDS = ["record_receipt", "record_client_says_none"]
+KINDS = ["record_receipt", "record_promise", "record_client_says_none"]
 
 _S = types.Schema
 _T = types.Type
@@ -26,9 +26,10 @@ def declarations(*, live: bool = True) -> list[types.FunctionDeclaration]:
         types.FunctionDeclaration(
             name="propose_action",
             description=(
-                "Propose recording one checklist item: record_receipt when the client has "
-                "provided it, record_client_says_none when they say it does not apply. Returns "
-                "an action_id and a readback to speak before asking Confirm?."
+                "Propose recording one item: record_receipt only once the client says it was "
+                "handed over, record_promise (with promised_for) when they will provide it "
+                "later, record_client_says_none when it does not apply. Returns an action_id "
+                "and a readback sentence: say only that sentence aloud."
             ),
             behavior=blocking,
             parameters=_S(
@@ -38,7 +39,13 @@ def declarations(*, live: bool = True) -> list[types.FunctionDeclaration]:
                     "item_id": _S(type=_T.STRING, description="item_id from get_checklist"),
                     "summary": _S(
                         type=_T.STRING,
-                        description="What was shown or said, at most 120 characters.",
+                        description="What was shown or said, at most 120 characters. For the "
+                        "audit record only; never spoken.",
+                    ),
+                    "promised_for": _S(
+                        type=_T.STRING,
+                        description="record_promise only: the date the client gave, worked out "
+                        "from today's date, as yyyy-mm-dd.",
                     ),
                 },
                 required=["kind", "item_id", "summary"],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -56,7 +57,8 @@ class SandboxBackend:
                         status = statuses.get(it["key"], "missing")
                         assert status in ITEM_STATUSES, status
                         self.conn.execute(
-                            "INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
+                            "INSERT INTO items (item_id, client_id, period, key, label, status, "
+                            "updated_by, position) VALUES (?,?,?,?,?,?,?,?)",
                             (item_id_for(c["client_id"], c["period"], it["key"]), c["client_id"],
                              c["period"], it["key"], it["label"], status, "seed", pos),
                         )  # fmt: skip
@@ -86,7 +88,8 @@ class SandboxBackend:
         if client["period"] != period:
             raise UnknownClient(f"{client_id} has no checklist for {period}")
         rows = self.conn.execute(
-            "SELECT item_id, key, label, status FROM items WHERE client_id = ? AND period = ? "
+            "SELECT item_id, key, label, status, promised_for FROM items "
+            "WHERE client_id = ? AND period = ? "
             "ORDER BY position",
             (client_id, period),
         )
@@ -105,16 +108,25 @@ class SandboxBackend:
         return dict(row)
 
     # ---- writes --------------------------------------------------------------------
-    def set_item_status(self, item_id: str, status: str, actor: str) -> str:
+    def set_item_status(
+        self, item_id: str, status: str, actor: str, promised_for: str | None = None
+    ) -> str:
         if status not in ITEM_STATUSES:
             raise ValueError(f"unknown status {status!r}")
         if status in ACCOUNTANT_ONLY and actor != "accountant":
             raise PermissionError(f"only the accountant may set {status}")
+        if status == "promised_pending":
+            if promised_for is None:
+                raise ValueError("promised_pending needs a promised_for date")
+            promised_for = date.fromisoformat(promised_for).isoformat()
+        elif promised_for is not None:
+            raise ValueError(f"promised_for applies only to promised_pending, not {status}")
         with self._lock:
             prev = self.get_item(item_id)["status"]
+            # Any status but promised_pending clears the date: a receipt ends the promise.
             self.conn.execute(
-                "UPDATE items SET status = ?, updated_by = ? WHERE item_id = ?",
-                (status, actor, item_id),
+                "UPDATE items SET status = ?, updated_by = ?, promised_for = ? WHERE item_id = ?",
+                (status, actor, promised_for, item_id),
             )
             return prev
 

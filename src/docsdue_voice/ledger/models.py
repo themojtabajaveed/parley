@@ -6,12 +6,14 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-ActionKind = Literal["record_receipt", "record_client_says_none"]
+ActionKind = Literal["record_receipt", "record_promise", "record_client_says_none"]
 ActionStatus = Literal["PROPOSED", "EXECUTED", "CANCELLED", "UNDONE", "EXPIRED"]
 
 # What each kind moves an item to. Only the accountant sets accepted/rejected (M2).
+# A promise is never a receipt: promised_pending stays outstanding until a record_receipt.
 TARGET_STATUS: dict[str, str] = {
     "record_receipt": "received_pending_review",
+    "record_promise": "promised_pending",
     "record_client_says_none": "client_says_none_pending_review",
 }
 
@@ -27,6 +29,8 @@ class Action(BaseModel):
     proposed_at: float
     executed_at: float | None = None
     prev_item_status: str | None = None
+    promised_for: str | None = None  # record_promise only: ISO date the client gave
+    prev_promised_for: str | None = None  # the item's promise before execution (for undo)
     actor: str
     reason: str | None = None
     seq: int = 0

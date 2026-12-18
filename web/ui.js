@@ -127,12 +127,20 @@ export function timeline(what, status = "", ms = null, hash = "", kind = "") {
 // ---- checklist ----------------------------------------------------------------------
 const LABELS = {
   missing: "Missing",
+  promised_pending: "Promised",
   received_pending_review: "Received · review",
   client_says_none_pending_review: "None this period · review",
   accepted: "Accepted",
   rejected: "Rejected",
 };
 const IN = new Set(["received_pending_review", "client_says_none_pending_review", "accepted"]);
+// A promise is still outstanding: it shows its date and never counts as received.
+function pillText(it) {
+  const base = LABELS[it.status] ?? it.status.replaceAll("_", " ");
+  if (it.status !== "promised_pending" || !it.promised_for) return base;
+  const d = new Date(`${it.promised_for}T12:00:00`);
+  return `${base} · ${d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}`;
+}
 const tags = new Map();     // item_id -> {tag, hash}: what this session did to each row
 let lastItems = [];
 let flashItem = null;
@@ -151,7 +159,7 @@ export function renderChecklist(items) {
     if (t?.tag === "proposed") li.dataset.tag = "proposed";
     if (flashItem === it.item_id) li.dataset.flash = flashKind;
     li.append(el("span", "glyph"), el("span", "item-label", it.label),
-              el("span", "pill", LABELS[it.status] ?? it.status.replaceAll("_", " ")));
+              el("span", "pill", pillText(it)));
     if (t) {
       const sub = el("span", "item-sub");
       if (t.tag === "proposed") sub.append(el("span", "tag-proposed", "Proposed"), "Waiting for the client's yes");
@@ -204,6 +212,11 @@ const OUTCOME = {
   UNDONE: ["Undone", "The item is back to where it was."],
 };
 
+const EXECUTED_HINT = {
+  record_promise: "Noted as a promise. Nothing has arrived yet. Say \"undo\" to reverse it.",
+  record_client_says_none: "Noted as not applying this period, pending the accountant's review. Say \"undo\" to reverse it.",
+};
+
 // Screen readers hear the proposal and its outcome, not only the call state.
 function announce(text) { const a = $("announce"); if (a) a.textContent = text; }
 
@@ -226,7 +239,9 @@ export function showPending(action) {
     return;
   }
   delete document.body.dataset.pending;
-  const [kicker, hint] = OUTCOME[action.status] ?? [action.status, ""];
+  const [kicker, hint] = (action.status === "EXECUTED" && EXECUTED_HINT[action.kind])
+    ? [OUTCOME.EXECUTED[0], EXECUTED_HINT[action.kind]]
+    : OUTCOME[action.status] ?? [action.status, ""];
   bar.dataset.variant = action.status === "EXECUTED" ? "executed" : "closed";
   bar.dataset.actionId = action.id;
   $("confirm-kicker").textContent = kicker;

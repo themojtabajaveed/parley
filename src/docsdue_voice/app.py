@@ -169,7 +169,12 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
             "period": cl["period"],
             "notice": cl["notice"],
             "checklist": [
-                {"item_id": i["key"], "label": i["label"], "status": i["status"]}
+                {
+                    "item_id": i["key"],
+                    "label": i["label"],
+                    "status": i["status"],
+                    "promised_for": i.get("promised_for"),
+                }
                 for i in cl["items"]
             ],
             "ledger": actions,

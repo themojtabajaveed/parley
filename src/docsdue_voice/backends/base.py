@@ -6,6 +6,7 @@ from typing import Protocol
 
 ITEM_STATUSES = (
     "missing",
+    "promised_pending",  # the client said they will provide it by promised_for; not received
     "received_pending_review",
     "client_says_none_pending_review",
     "accepted",
@@ -29,6 +30,12 @@ class DocsBackend(Protocol):
 
     def get_item(self, item_id: str) -> dict: ...
 
-    def set_item_status(self, item_id: str, status: str, actor: str) -> str:
-        """Set status; return the previous status."""
+    def set_item_status(
+        self, item_id: str, status: str, actor: str, promised_for: str | None = None
+    ) -> str:
+        """Set status; return the previous status.
+
+        promised_for (ISO date) is required with promised_pending and stored with it; any
+        other status clears it.
+        """
         ...

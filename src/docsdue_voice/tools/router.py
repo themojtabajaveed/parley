@@ -9,15 +9,21 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from docsdue_voice.backends.base import DocsBackend, UnknownItem
 from docsdue_voice.backends.sandbox import item_id_for
 from docsdue_voice.ledger.guard import ReadbackGuard
 from docsdue_voice.ledger.models import Action
-from docsdue_voice.ledger.service import READBACK_INSTRUCTION, Ledger, LedgerError
+from docsdue_voice.ledger.service import (
+    EXECUTED_INSTRUCTION,
+    READBACK_INSTRUCTION,
+    Ledger,
+    LedgerError,
+)
 from docsdue_voice.metrics import SessionMetrics
 
 Emit = Callable[..., Awaitable[None]]
@@ -41,9 +47,18 @@ class NoArgs(_Args):
 
 
 class ProposeArgs(_Args):
-    kind: Literal["record_receipt", "record_client_says_none"]
+    kind: Literal["record_receipt", "record_promise", "record_client_says_none"]
     item_id: str = Field(min_length=1, max_length=120)
     summary: str = Field(min_length=1, max_length=120)
+    promised_for: date | None = None  # ISO yyyy-mm-dd; record_promise only
+
+    @model_validator(mode="after")
+    def _promise_has_date(self) -> ProposeArgs:
+        if self.kind == "record_promise" and self.promised_for is None:
+            raise ValueError("record_promise needs promised_for")
+        if self.kind != "record_promise" and self.promised_for is not None:
+            raise ValueError("promised_for is only for record_promise")
+        return self
 
 
 class ActionArgs(_Args):
@@ -72,6 +87,7 @@ class ToolRouter:
         metrics: SessionMetrics,
         emit: Emit | None = None,
         timer: Callable[[], float] = time.perf_counter,
+        today: Callable[[], date] = date.today,
     ) -> None:
         self.ctx = ctx
         self.backend = backend
@@ -80,6 +96,7 @@ class ToolRouter:
         self.metrics = metrics
         self.emit = emit or _no_emit
         self.timer = timer
+        self.today = today
         self._handlers = {
             "get_checklist": (NoArgs, self._get_checklist),
             "propose_action": (ProposeArgs, self._propose),
@@ -99,7 +116,11 @@ class ToolRouter:
                 result = await handler(model.model_validate(args or {}))
         except ValidationError as e:
             fields = ", ".join(".".join(map(str, err["loc"])) or "args" for err in e.errors())
-            result = {"status": "error", "reason": f"bad arguments: {fields}"}
+            hints = "; ".join(
+                err["msg"].removeprefix("Value error, ") for err in e.errors() if not err["loc"]
+            )
+            result = {"status": "error", "reason": f"bad arguments: {fields}"
+                      + (f" ({hints})" if hints else "")}  # fmt: skip
         except Exception as e:  # a tool failure must never take the call down
             result = {"status": "error", "reason": f"{type(e).__name__}: {e}"}
         ms = round((self.timer() - t0) * 1000, 1)
@@ -131,9 +152,12 @@ class ToolRouter:
     # ---- handlers --------------------------------------------------------------------
     async def _get_checklist(self, _args: NoArgs) -> dict:
         cl = self.backend.get_checklist(self.ctx.client_id, self.ctx.period)
+        # promised_pending is outstanding: a promise is never shown as received.
         items = [
-            {"item_id": i["key"], "label": i["label"], "status": i["status"]} for i in cl["items"]
-        ]
+            {"item_id": i["key"], "label": i["label"], "status": i["status"],
+             "promised_for": i.get("promised_for")}
+            for i in cl["items"]
+        ]  # fmt: skip
         await self.emit("checklist", items=items)
         return {
             "client": cl["client"],
@@ -148,10 +172,15 @@ class ToolRouter:
         except UnknownItem:
             return {"status": "error", "reason": "unknown item_id; call get_checklist"}
         label = self.backend.get_item(full)["label"]
+        promised_for = args.promised_for.isoformat() if args.promised_for else None
+        if args.promised_for is not None and args.promised_for < self.today():
+            return {"status": "error", "reason": "promised_for is in the past; ask the client "
+                    f"for the date (today is {self.today().isoformat()})"}  # fmt: skip
         try:
             a, row, superseded = self.ledger.propose(
-                self.ctx.session_id, args.kind, full, label, args.summary, ACTOR
-            )
+                self.ctx.session_id, args.kind, full, label, args.summary, ACTOR,
+                promised_for=promised_for,
+            )  # fmt: skip
         except LedgerError as e:
             return {"status": "error", "reason": str(e), "ledger_head": self._head()}
         for old, old_row in superseded:
@@ -170,6 +199,8 @@ class ToolRouter:
             self.metrics.readback_overlap.append(result["overlap"])
         await self._emit_action(a, row)
         result = {k: v for k, v in result.items() if k != "overlap"}
+        if result["status"] == "executed" and a is not None:
+            result["instruction"] = EXECUTED_INSTRUCTION[a.kind]
         return {**result, "ledger_head": self._head()}
 
     async def _cancel(self, args: CancelArgs) -> dict:

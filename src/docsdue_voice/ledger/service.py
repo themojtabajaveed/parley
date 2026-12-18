@@ -10,25 +10,72 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from datetime import date
 
 from docsdue_voice.backends.base import DocsBackend
 from docsdue_voice.ledger.audit import AuditLog
 from docsdue_voice.ledger.guard import ReadbackGuard
 from docsdue_voice.ledger.models import TARGET_STATUS, Action
 
+# Spoken to the client, so plain conversational English built only from the item's label
+# and, for a promise, the date. Never the model's summary (that stays in the audit row),
+# never a status, id or field name.
 READBACK_TEMPLATES = {
-    "record_receipt": "{label}: {summary}. Marked received, CA review pending.",
-    "record_client_says_none": "{label}: client says none this period ({summary}). "
-    "CA review pending.",
+    "record_promise": "Just to confirm: you'll send {thing} by {when}. Is that right?",
+    "record_receipt": "Just to confirm: {thing} {be} with us now, and I've noted {it} for the "
+    "accountant to review. Is that right?",
+    "record_client_says_none": "Just to confirm: you're telling me {thing} {do} apply this "
+    "period. Is that right?",
 }
 
 READBACK_INSTRUCTION = (
-    "Speak this readback aloud to the client now, word for word, then ask 'Confirm?' and "
-    "wait silently for their answer. Call confirm_action only after a clear yes; if they "
-    "correct anything, call cancel_action."
+    "Say this readback sentence to the client now, exactly as written; it already asks "
+    "whether it is right. Say nothing else from this result: no ids, field names or "
+    "statuses. Then wait silently for their answer. Call confirm_action only after a clear "
+    "yes in their next turn; if they correct anything, call cancel_action."
 )
 
-PROPOSABLE_FROM = {"missing"}
+# Returned with an executed confirm_action, so the model's thank-you matches what happened.
+EXECUTED_INSTRUCTION = {
+    "record_promise": "Noted as a promise only: nothing has arrived yet. Thank the client in a "
+    "few words and never say it was received.",
+    "record_receipt": "Noted as received, for the accountant to review. Thank the client in a "
+    "few words.",
+    "record_client_says_none": "Noted as not applying this period, for the accountant to "
+    "review. Thank the client in a few words.",
+}
+
+# A promised item can still be recorded as received (or re-promised) later.
+PROPOSABLE_FROM = {"missing", "promised_pending"}
+
+
+def spoken_label(label: str) -> str:
+    """'Business bank statement' -> 'the business bank statement'; acronyms keep case."""
+    words = [w if w.isupper() and len(w) > 1 else w.lower() for w in label.split()]
+    return "the " + " ".join(words)
+
+
+def is_plural(label: str) -> bool:
+    last = label.split()[-1].lower() if label.split() else ""
+    return last.endswith("s") and not last.endswith("ss")
+
+
+def spoken_date(iso: str, today: date) -> str:
+    """'2026-12-18' -> 'Friday 18 December'; the year is said only when it is not this one."""
+    d = date.fromisoformat(iso)
+    out = f"{d:%A} {d.day} {d:%B}"
+    return out if d.year == today.year else f"{out} {d.year}"
+
+
+def readback(kind: str, label: str, promised_for: str | None, today: date) -> str:
+    plural = is_plural(label)
+    return READBACK_TEMPLATES[kind].format(
+        thing=spoken_label(label),
+        be="are" if plural else "is",
+        it="them" if plural else "it",
+        do="don't" if plural else "doesn't",
+        when=spoken_date(promised_for, today) if promised_for else "",
+    )
 
 
 class LedgerError(Exception):
@@ -71,10 +118,11 @@ class Ledger:
     def _save(self, a: Action) -> None:
         self.conn.execute(
             "INSERT OR REPLACE INTO actions (id, session_id, kind, item_id, summary, readback, "
-            "status, proposed_at, executed_at, prev_item_status, actor, reason, seq) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "status, proposed_at, executed_at, prev_item_status, actor, reason, seq, "
+            "promised_for, prev_promised_for) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (a.id, a.session_id, a.kind, a.item_id, a.summary, a.readback, a.status,
-             a.proposed_at, a.executed_at, a.prev_item_status, a.actor, a.reason, a.seq),
+             a.proposed_at, a.executed_at, a.prev_item_status, a.actor, a.reason, a.seq,
+             a.promised_for, a.prev_promised_for),
         )  # fmt: skip
 
     def _transition(self, a: Action, status: str, actor: str, event: str, **extra) -> dict:
@@ -83,20 +131,37 @@ class Ledger:
         for k, v in extra.items():
             setattr(a, k, v)
         self._save(a)
-        row = self.audit.append(
-            a.session_id, actor, event, a.id,
-            {"status": status, "kind": a.kind, "item_id": a.item_id, "reason": a.reason,
-             "prev_item_status": a.prev_item_status},
-        )  # fmt: skip
+        payload = {"status": status, "kind": a.kind, "item_id": a.item_id, "reason": a.reason,
+                   "prev_item_status": a.prev_item_status}  # fmt: skip
+        if a.promised_for is not None:
+            payload["promised_for"] = a.promised_for
+        row = self.audit.append(a.session_id, actor, event, a.id, payload)
         return row
 
     # ---- operations ----------------------------------------------------------------
     def propose(
-        self, session_id: str, kind: str, item_id: str, label: str, summary: str, actor: str
+        self,
+        session_id: str,
+        kind: str,
+        item_id: str,
+        label: str,
+        summary: str,
+        actor: str,
+        promised_for: str | None = None,
     ) -> tuple[Action, dict, list[tuple[Action, dict]]]:
-        """Create a PROPOSED action. Returns (action, audit_row, [(superseded, audit_row)])."""
+        """Create a PROPOSED action. Returns (action, audit_row, [(superseded, audit_row)]).
+
+        summary is for the audit record only; it is never part of the spoken readback.
+        """
         if kind not in TARGET_STATUS:
             raise LedgerError(f"unknown kind {kind!r}")
+        if (kind == "record_promise") != (promised_for is not None):
+            raise LedgerError("promised_for is required with record_promise and only with it")
+        if promised_for is not None:
+            try:
+                promised_for = date.fromisoformat(promised_for).isoformat()
+            except ValueError:
+                raise LedgerError("promised_for must be a date as yyyy-mm-dd") from None
         current = self.backend.get_item(item_id)["status"]
         if current not in PROPOSABLE_FROM:
             raise LedgerError(f"item is already {current}")
@@ -116,7 +181,8 @@ class Ledger:
                 kind=kind,  # type: ignore[arg-type]
                 item_id=item_id,
                 summary=summary,
-                readback=READBACK_TEMPLATES[kind].format(label=label, summary=summary),
+                readback=readback(kind, label, promised_for, date.fromtimestamp(self.clock())),
+                promised_for=promised_for,
                 status="PROPOSED",
                 proposed_at=self.clock(),
                 actor=actor,
@@ -125,7 +191,8 @@ class Ledger:
             self._save(a)
             row = self.audit.append(
                 session_id, actor, "proposed", a.id,
-                {"status": "PROPOSED", "kind": kind, "item_id": item_id, "summary": summary},
+                {"status": "PROPOSED", "kind": kind, "item_id": item_id, "summary": summary}
+                | ({"promised_for": promised_for} if promised_for else {}),
             )  # fmt: skip
             return a, row, superseded
 
@@ -162,10 +229,14 @@ class Ledger:
                 None,
             )  # fmt: skip
         with self._lock:
-            prev = self.backend.set_item_status(a.item_id, TARGET_STATUS[a.kind], actor)
-            row = self._transition(
-                a, "EXECUTED", actor, "executed", executed_at=self.clock(), prev_item_status=prev
+            prev_promise = self.backend.get_item(a.item_id).get("promised_for")
+            prev = self.backend.set_item_status(
+                a.item_id, TARGET_STATUS[a.kind], actor, promised_for=a.promised_for
             )
+            row = self._transition(
+                a, "EXECUTED", actor, "executed", executed_at=self.clock(), prev_item_status=prev,
+                prev_promised_for=prev_promise,
+            )  # fmt: skip
         return {"status": "executed", "overlap": verdict.overlap}, a, row
 
     def cancel(
@@ -192,6 +263,10 @@ class Ledger:
         if a.executed_at is None or self.clock() - a.executed_at > self.undo_window_s:
             return {"status": "refused", "reason": "undo window has passed"}, a, None
         with self._lock:
-            self.backend.set_item_status(a.item_id, a.prev_item_status or "missing", actor)
+            restore = a.prev_item_status or "missing"
+            self.backend.set_item_status(
+                a.item_id, restore, actor,
+                promised_for=a.prev_promised_for if restore == "promised_pending" else None,
+            )  # fmt: skip
             row = self._transition(a, "UNDONE", actor, "undone")
         return {"status": "undone"}, a, row

@@ -25,8 +25,10 @@ def test_params_enums_exact_and_no_identity_args():
     by = {d.name: d for d in declarations()}
     assert by["get_checklist"].parameters is None  # identity comes from the handshake
     prop = by["propose_action"].parameters
-    assert prop.properties["kind"].enum == ["record_receipt", "record_client_says_none"]
+    assert prop.properties["kind"].enum == [
+        "record_receipt", "record_promise", "record_client_says_none"]  # fmt: skip
     assert set(prop.required) == {"kind", "item_id", "summary"}
+    assert "promised_for" in prop.properties  # required for record_promise; the router checks
     for d in declarations():
         names = set(d.parameters.properties) if d.parameters else set()
         assert not names & {"client_id", "period", "client", "session_id"}

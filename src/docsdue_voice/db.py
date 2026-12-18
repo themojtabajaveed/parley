@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS items (
     label TEXT NOT NULL,
     status TEXT NOT NULL,
     updated_by TEXT NOT NULL,
-    position INTEGER NOT NULL
+    position INTEGER NOT NULL,
+    promised_for TEXT
 );
 CREATE TABLE IF NOT EXISTS actions (
     id TEXT PRIMARY KEY,
@@ -41,7 +42,9 @@ CREATE TABLE IF NOT EXISTS actions (
     prev_item_status TEXT,
     actor TEXT NOT NULL,
     reason TEXT,
-    seq INTEGER NOT NULL
+    seq INTEGER NOT NULL,
+    promised_for TEXT,
+    prev_promised_for TEXT
 );
 CREATE INDEX IF NOT EXISTS actions_session ON actions(session_id, seq);
 CREATE TABLE IF NOT EXISTS audit (
@@ -57,6 +60,21 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 """
 
+# Columns added after the first release: (table, column, type). An existing DB gets them
+# by ALTER TABLE; CREATE TABLE above already has them for a new one.
+ADDED_COLUMNS = (
+    ("items", "promised_for", "TEXT"),
+    ("actions", "promised_for", "TEXT"),
+    ("actions", "prev_promised_for", "TEXT"),
+)
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    for table, column, kind in ADDED_COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
 
 def connect(path: str | Path) -> sqlite3.Connection:
     path = str(path)
@@ -68,4 +86,5 @@ def connect(path: str | Path) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
