@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
@@ -53,6 +53,33 @@ class Settings(BaseSettings):
     # ALLOWED_HOSTS=127.0.0.1,localhost,voice.example.invalid. A configured list replaces the
     # default; exact names only, no wildcards.
     allowed_hosts: Annotated[frozenset[str], NoDecode] = LOOPBACK_HOSTS
+
+    # CHIRP endpoint (/ws/chirp) for Cekura. Basic auth is on when both are set; blank is off.
+    chirp_username: SecretStr | None = None
+    chirp_password: SecretStr | None = None
+    chirp_client_id: str = Field("rehan-traders", pattern=r"^[a-z0-9][a-z0-9-]*$", max_length=64)
+    chirp_period: str = Field("2026-11", pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    chirp_max_sessions: int = Field(4, ge=1)  # free tier: 5 Live sessions, 1 kept for /ws/live
+    chirp_slot_wait_s: float = Field(10.0, ge=0)
+
+    @field_validator("chirp_username", "chirp_password", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v: object) -> object:
+        raw = v.get_secret_value() if isinstance(v, SecretStr) else v
+        return None if raw is None or (isinstance(raw, str) and not raw.strip()) else v
+
+    @field_validator("chirp_username")
+    @classmethod
+    def _no_colon_in_username(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is not None and ":" in v.get_secret_value():
+            raise ValueError("CHIRP_USERNAME cannot contain ':' (basic auth splits on it)")
+        return v
+
+    @model_validator(mode="after")
+    def _chirp_auth_pair(self) -> Settings:
+        if (self.chirp_username is None) != (self.chirp_password is None):
+            raise ValueError("set both CHIRP_USERNAME and CHIRP_PASSWORD, or neither")
+        return self
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod

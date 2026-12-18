@@ -1,9 +1,12 @@
-"""FastAPI relay on 127.0.0.1. Serves the web client, state APIs and WS /ws/live."""
+"""FastAPI relay on 127.0.0.1. Serves the web client, state APIs, WS /ws/live and WS /ws/chirp."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
+import hmac
 import logging
 import uuid
 from dataclasses import dataclass
@@ -12,11 +15,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from docsdue_voice import db
 from docsdue_voice.backends.base import UnknownClient
 from docsdue_voice.backends.sandbox import SandboxBackend
+from docsdue_voice.chirp import protocol as chirp
+from docsdue_voice.chirp.sink import ChirpSink
 from docsdue_voice.config import LOOPBACK_HOSTS, Settings
 from docsdue_voice.fallback.brain import BUSY_MESSAGE, Brain, BrainError, FallbackSession
 from docsdue_voice.fallback.reader import MAX_PHOTO_BYTES, Reader
@@ -116,6 +121,10 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
     reader = Reader(settings, genai_client)
     fallback: dict[str, FallbackSession] = {}
     live_lock = asyncio.Lock()  # one Live session at a time (quota discipline, PLAN A8)
+    chirp_slots = asyncio.Semaphore(settings.chirp_max_sessions)  # Live sessions for /ws/chirp
+    chirp_state = {"open": 0}  # CHIRP connections whose handler has not finished (tests read it)
+    if settings.chirp_username is None and settings.allowed_hosts - LOOPBACK_HOSTS:
+        log.warning("/ws/chirp has no basic auth while ALLOWED_HOSTS names a non-loopback host")
 
     app = FastAPI(title="DocsDue Voice (SYNTHETIC)", docs_url=None, redoc_url=None)
     app.add_middleware(LoopbackHostMiddleware, allowed_hosts=settings.allowed_hosts)
@@ -125,6 +134,8 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
     app.state.brain = brain
     app.state.audit = audit
     app.state.sessions = sessions
+    app.state.chirp = chirp_state
+    app.state.chirp_slots = chirp_slots
 
     if WEB_DIR.is_dir():
         app.mount("/web", StaticFiles(directory=WEB_DIR), name="web")
@@ -294,6 +305,140 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
                 writer.cancel()
                 with contextlib.suppress(Exception):
                     await ws.close()
+
+    # ---- CHIRP (Cekura) ----------------------------------------------------------------
+    def chirp_authorized(ws: WebSocket) -> bool:
+        if settings.chirp_username is None or settings.chirp_password is None:
+            return True
+        scheme, _, token = ws.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "basic" or not token.strip():
+            return False
+        try:
+            given = base64.b64decode(token.strip(), validate=True)
+        except (binascii.Error, ValueError):
+            return False
+        expected = (
+            f"{settings.chirp_username.get_secret_value()}:"
+            f"{settings.chirp_password.get_secret_value()}"
+        ).encode()
+        return hmac.compare_digest(given, expected)
+
+    async def refuse_upgrade(ws: WebSocket) -> None:
+        if "websocket.http.response" in ws.scope.get("extensions", {}):
+            await ws.send_denial_response(PlainTextResponse("forbidden", status_code=403))
+        else:  # closing before accept makes the server answer the upgrade with HTTP 403
+            await ws.close(code=chirp.POLICY_VIOLATION)
+
+    async def chirp_reader(ws: WebSocket, sink: ChirpSink, inbound: asyncio.Queue) -> None:
+        sid = sink.session_id
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                try:
+                    frame = chirp.parse_frame(text=msg.get("text"), data=msg.get("bytes"))
+                except chirp.ProtocolError as e:  # recoverable: drop the frame, keep the line
+                    sink.client_error(e.code, e.message)
+                    continue
+                if isinstance(frame, chirp.AudioIn):
+                    await inbound.put(frame)
+                elif isinstance(frame, chirp.ClientError):
+                    log.warning("chirp %s peer error %s: %s", sid, frame.code, frame.message)
+                else:  # Live has its own VAD; Cekura's speech events are informational
+                    log.info("chirp %s peer %s %s", sid, type(frame).__name__, frame.utterance_id)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            await inbound.put(chirp.Stop())
+
+    def abandon_acquire(acquire: asyncio.Future) -> None:
+        """Drop a pending slot acquire; if it wins the race anyway, hand the slot back."""
+
+        def give_back(t: asyncio.Future) -> None:
+            if not t.cancelled() and t.exception() is None:
+                chirp_slots.release()
+
+        acquire.add_done_callback(give_back)
+        acquire.cancel()
+
+    async def take_chirp_slot(read_task: asyncio.Task) -> bool:
+        """Wait for a Live slot; give up when the client leaves or the wait runs out."""
+        acquire = asyncio.ensure_future(chirp_slots.acquire())
+        try:
+            await asyncio.wait(
+                {acquire, read_task},
+                timeout=settings.chirp_slot_wait_s,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except BaseException:  # the handler itself was cancelled: never strand a slot
+            abandon_acquire(acquire)
+            raise
+        if acquire.done() and not acquire.cancelled():
+            return True
+        abandon_acquire(acquire)
+        return False
+
+    async def run_chirp_bridge(sink: ChirpSink, inbound: asyncio.Queue, client_id, period, cl):
+        session_id = sink.session_id
+        ctx = SessionContext(session_id, client_id, period, cl["client"])
+        metrics = SessionMetrics(session_id)
+        sessions[session_id] = LiveSessionState(ctx, metrics)
+        guard = ReadbackGuard(ttl_s=settings.action_ttl_s, grace_ms=settings.confirm_grace_ms)
+        router = ToolRouter(ctx, backend, ledger, guard, metrics, emit=sink.event)
+        bridge = LiveBridge(settings, router, sink, connect_fn=connect_fn)
+        try:
+            await bridge.run(inbound)
+        except Exception as e:
+            log.warning("chirp %s bridge ended with %s", session_id, type(e).__name__)
+            sink.fail("The voice agent stopped.")
+
+    @app.websocket("/ws/chirp")
+    async def ws_chirp(ws: WebSocket):
+        if not chirp_authorized(ws):
+            await refuse_upgrade(ws)
+            return
+        await ws.accept()
+        try:  # Cekura fills these URL placeholders per run; Settings gives the defaults
+            start = FallbackStart(
+                client_id=ws.query_params.get("client_id") or settings.chirp_client_id,
+                period=ws.query_params.get("period") or settings.chirp_period,
+            )
+            cl = backend.get_checklist(start.client_id, start.period)
+        except (ValidationError, UnknownClient):
+            await ws.close(code=chirp.POLICY_VIOLATION)
+            return
+
+        chirp_state["open"] += 1
+        sink = ChirpSink(ws, uuid.uuid4().hex[:12])
+        inbound: asyncio.Queue = asyncio.Queue(maxsize=500)
+        writer = asyncio.create_task(sink.run())
+        read_task = asyncio.create_task(chirp_reader(ws, sink, inbound))
+        log.info("chirp %s open: %s %s", sink.session_id, start.client_id, start.period)
+        try:
+            if await take_chirp_slot(read_task):
+                try:
+                    await run_chirp_bridge(sink, inbound, start.client_id, start.period, cl)
+                finally:
+                    chirp_slots.release()
+            elif not read_task.done():
+                log.warning("chirp %s refused: all CHIRP slots busy", sink.session_id)
+                sink.fail("All voice sessions are busy. Try again shortly.")
+        finally:
+            try:
+                read_task.cancel()
+                await asyncio.gather(read_task, return_exceptions=True)
+                await sink.drain()  # let the client hear why, if we are closing on an error
+                writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
+                if sink.close_code is None:
+                    with contextlib.suppress(Exception):
+                        await ws.close(code=chirp.NORMAL_CLOSE)
+            finally:  # also when the server cancels this handler mid-cleanup (shutdown)
+                read_task.cancel()
+                writer.cancel()
+                chirp_state["open"] -= 1
+                log.info("chirp %s closed: %d frames out", sink.session_id, sink.frames_out)
 
     return app
 
