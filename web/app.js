@@ -61,7 +61,9 @@ async function startLive() {
   live.player.port.onmessage = (e) => { if (e.data.type === "started") onPlaybackStarted(); };
   live.micCtx.createMediaStreamSource(live.stream).connect(live.mic);
 
-  const ws = new WebSocket(`ws://${location.host}/ws/live`);
+  // wss on an https page (browsers block plain ws there as mixed content); location.host keeps the port
+  const wsScheme = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${wsScheme}://${location.host}/ws/live`);
   ws.binaryType = "arraybuffer";
   live.ws = ws;
   ws.onopen = () => ws.send(JSON.stringify({ t: "start", client_id: clientId, period }));

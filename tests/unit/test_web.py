@@ -44,3 +44,10 @@ def test_screen_readers_hear_state_and_outcome():
 def test_motion_respects_reduced_motion():
     block = CSS.split("@media (prefers-reduced-motion: reduce)", 1)[1].split("\n}\n", 1)[0]
     assert "animation: none !important" in block and "transition: none !important" in block
+
+
+def test_websocket_scheme_follows_the_page():
+    # wss on https pages, ws otherwise; the host (and port) come from the page, never hard-coded
+    assert 'location.protocol === "https:" ? "wss" : "ws"' in APP
+    assert "new WebSocket(`${wsScheme}://${location.host}/ws/live`)" in APP
+    assert not re.search(r"wss?://(?!\$\{location\.host\})", APP), "hard-coded WebSocket origin"
