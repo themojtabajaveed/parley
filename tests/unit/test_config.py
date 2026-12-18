@@ -16,6 +16,7 @@ def test_defaults():
     assert (s.vad_silence_ms, s.vad_prefix_ms, s.confirm_grace_ms) == (500, 40, 400)
     assert PLACEHOLDER_KEY not in repr(s)  # SecretStr never leaks in repr
     assert s.gemini_api_version == "v1beta"  # v1 has no Live or TTS models
+    assert s.allowed_hosts == {"127.0.0.1", "localhost"}  # local use unchanged by default
 
 
 def test_env_override(monkeypatch):
@@ -40,3 +41,30 @@ def test_provider_switch_needs_project():
 def test_non_loopback_host_refused(host):
     with pytest.raises(ValidationError):
         Settings(gemini_api_key=PLACEHOLDER_KEY, host=host, _env_file=None)
+
+
+def test_allowed_hosts_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", PLACEHOLDER_KEY)
+    monkeypatch.setenv("ALLOWED_HOSTS", " 127.0.0.1, localhost ,Voice.Example.invalid")
+    s = Settings(_env_file=None)
+    assert s.allowed_hosts == {"127.0.0.1", "localhost", "voice.example.invalid"}
+
+
+def test_non_loopback_host_accepted_only_when_allowlisted():
+    def make(allowed):
+        return Settings(gemini_api_key=PLACEHOLDER_KEY, host="voice.example.invalid",
+                        allowed_hosts=allowed, _env_file=None)  # fmt: skip
+
+    with pytest.raises(ValidationError):  # another name on the list does not admit this one
+        make("127.0.0.1,localhost,other.example.invalid")
+    s = make("127.0.0.1,localhost,voice.example.invalid")
+    assert s.host == "voice.example.invalid"
+
+
+@pytest.mark.parametrize("hosts", [
+    "*", "*.example.invalid", "https://voice.example.invalid", "voice.example.invalid:443",
+    "voice.example.invalid/path", "user@voice.example.invalid", "", " , ",
+])  # fmt: skip
+def test_allowed_hosts_refuses_wildcards_and_non_hostnames(hosts):
+    with pytest.raises(ValidationError):
+        Settings(gemini_api_key=PLACEHOLDER_KEY, allowed_hosts=hosts, _env_file=None)

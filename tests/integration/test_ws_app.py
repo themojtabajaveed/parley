@@ -5,7 +5,9 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from docsdue_voice.app import create_app
+from docsdue_voice.config import Settings
 from docsdue_voice.live import fake
+from tests.conftest import PLACEHOLDER_KEY
 
 WS_URL = "ws://127.0.0.1:8765/ws/live"  # TestClient defaults WS to ws://testserver
 START = {"t": "start", "client_id": "rehan-traders", "period": "2026-11"}
@@ -105,3 +107,34 @@ def test_foreign_host_rejected(make_client):
     ):
         pass
     assert e.value.code == 1008
+
+
+PUBLIC = "voice.example.invalid"  # reserved TLD (RFC 2606): never a real host
+
+
+def _expect_rejected(c, host):
+    assert c.get("/healthz", headers={"host": host}).status_code == 400
+    with pytest.raises(WebSocketDisconnect) as e, c.websocket_connect(f"ws://{host}/ws/live"):
+        pass
+    assert e.value.code == 1008
+
+
+def test_public_host_rejected_by_default(make_client):
+    c = make_client()
+    _expect_rejected(c, PUBLIC)
+    _expect_rejected(c, f"{PUBLIC}:443")
+
+
+def test_public_host_accepted_once_configured(tmp_path):
+    settings = Settings(gemini_api_key=PLACEHOLDER_KEY, db_path=str(tmp_path / "voice.db"),
+                        allowed_hosts=f"127.0.0.1,localhost,{PUBLIC}", _env_file=None)  # fmt: skip
+    app = create_app(settings, connect_fn=fake.fake_connect([fake.FakeLiveSession()]))
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    assert c.get("/healthz", headers={"host": PUBLIC}).status_code == 200
+    assert c.get("/healthz", headers={"host": f"{PUBLIC}:443"}).status_code == 200
+    with c.websocket_connect(f"ws://{PUBLIC}/ws/live") as ws:
+        ws.send_text(json.dumps(START))
+        assert _next(ws, "ready")["session_id"]
+        ws.send_text('{"t":"stop"}')
+    assert c.get("/healthz", headers={"host": "localhost:8765"}).status_code == 200
+    _expect_rejected(c, "evil.example.invalid")  # the list is still exact: others stay out

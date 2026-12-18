@@ -36,10 +36,15 @@ WEB_DIR = Path(__file__).resolve().parents[2] / "web"
 
 
 class LoopbackHostMiddleware:
-    """Reject any Host header other than 127.0.0.1 / localhost (DNS-rebinding guard)."""
+    """Reject any Host header not on the allowlist (DNS-rebinding guard).
 
-    def __init__(self, app) -> None:
+    The allowlist is Settings.allowed_hosts: 127.0.0.1 and localhost unless ALLOWED_HOSTS
+    names others explicitly. Anything else gets 400 (HTTP) or a policy-violation close (WS).
+    """
+
+    def __init__(self, app, allowed_hosts: frozenset[str] = LOOPBACK_HOSTS) -> None:
         self.app = app
+        self.allowed_hosts = frozenset(allowed_hosts)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
@@ -49,7 +54,7 @@ class LoopbackHostMiddleware:
                     host = v.decode("latin-1")
                     break
             hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host
-            if hostname not in LOOPBACK_HOSTS:
+            if hostname.lower() not in self.allowed_hosts:
                 if scope["type"] == "http":
                     resp = PlainTextResponse("host not allowed", status_code=400)
                     await resp(scope, receive, send)
@@ -113,7 +118,7 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
     live_lock = asyncio.Lock()  # one Live session at a time (quota discipline, PLAN A8)
 
     app = FastAPI(title="DocsDue Voice (SYNTHETIC)", docs_url=None, redoc_url=None)
-    app.add_middleware(LoopbackHostMiddleware)
+    app.add_middleware(LoopbackHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.state.settings = settings
     app.state.backend = backend
     app.state.ledger = ledger

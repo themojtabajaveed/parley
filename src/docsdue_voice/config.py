@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import re
+from typing import Annotated, Literal
 
 from pydantic import SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+# A bare DNS name or IPv4 address: no wildcard, scheme, port, path or userinfo.
+_HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 
 
 class Settings(BaseSettings):
@@ -46,13 +49,34 @@ class Settings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = 8765
+    # Host headers the relay answers (DNS-rebinding guard). Comma-separated in the env, e.g.
+    # ALLOWED_HOSTS=127.0.0.1,localhost,voice.example.invalid. A configured list replaces the
+    # default; exact names only, no wildcards.
+    allowed_hosts: Annotated[frozenset[str], NoDecode] = LOOPBACK_HOSTS
 
-    @field_validator("host")
+    @field_validator("allowed_hosts", mode="before")
     @classmethod
-    def _loopback_only(cls, v: str) -> str:
-        if v not in LOOPBACK_HOSTS:
-            raise ValueError(f"HOST must be 127.0.0.1 or localhost, got {v!r}")
-        return v
+    def _parse_allowed_hosts(cls, v: object) -> frozenset[str]:
+        items = v.split(",") if isinstance(v, str) else list(v)  # type: ignore[call-overload]
+        hosts = frozenset(str(h).strip().lower() for h in items if str(h).strip())
+        if not hosts:
+            raise ValueError("ALLOWED_HOSTS must name at least one host")
+        bad = sorted(h for h in hosts if not _HOSTNAME.fullmatch(h))
+        if bad:
+            raise ValueError(
+                "ALLOWED_HOSTS takes exact hostnames or IPv4 addresses "
+                f"(no wildcard, scheme, port or path), got {bad!r}"
+            )
+        return hosts
+
+    @model_validator(mode="after")
+    def _host_allowed(self) -> Settings:
+        # Bind to loopback, or to a host the operator listed explicitly in ALLOWED_HOSTS.
+        if self.host not in LOOPBACK_HOSTS and self.host.lower() not in self.allowed_hosts:
+            raise ValueError(
+                f"HOST must be 127.0.0.1, localhost or listed in ALLOWED_HOSTS, got {self.host!r}"
+            )
+        return self
 
     @model_validator(mode="after")
     def _provider_needs_project(self) -> Settings:
