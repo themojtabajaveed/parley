@@ -1,17 +1,18 @@
-"""ReadbackGuard: a confirmation counts only after a read-back and a clear, un-negated yes.
+"""ReadbackGuard: a confirmation counts only after a read-back and a clear yes.
 
 Rules (PLAN A7 / ADDENDUM 7):
   1. action is PROPOSED and age <= ACTION_TTL_S;
   2. an agent transcript segment in [proposed_at - 5 s, now], OR the pending card was
      shown to the client >= 500 ms ago;
   3. after waiting CONFIRM_GRACE_MS, user text since proposed_at has an AFFIRM token and
-     no NEGATE token.
+     no NEGATE token, except a clear yes to recording followed by a filing-only restriction.
 readback_overlap (share of read-back tokens heard in agent speech) is a metric only.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -22,6 +23,22 @@ from docsdue_voice.ledger import lexicon
 TRANSCRIPT_WINDOW_S = 60.0
 READBACK_LEAD_S = 5.0
 CARD_MIN_SHOWN_S = 0.5
+
+# The exception is deliberately a whole-utterance match, not removal of negation
+# tokens. Filing is distinct from recording a promise; anything else stays refused.
+_YES_WITH_FILING_RESTRICTION = re.compile(
+    r"(?:yes|yeah|yep|okay|ok)"
+    r"(?: (?:that s|that is) (?:right|correct))?"
+    r"(?: (?:please )?record (?:it|that) as promised"
+    r"(?: for (?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday))?)?"
+    r"(?: but| and)? (?:please )?(?:don t|dont|do not) file"
+    r" (?:it|that|anything|anything else|the documents?)"
+    r"(?: yet| for now)?(?: though| please)?"
+)
+_CONDITIONAL_OR_UNCERTAIN = lexicon.compile_phrases([
+    "if", "unless", "provided that", "as long as", "only after", "once you", "on condition",
+    "subject to", "depends", "maybe", "perhaps", "probably", "i guess", "i think",
+])  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -107,8 +124,16 @@ class ReadbackGuard:
         # Strictly after the proposal: a yes in the same breath as the request never counts.
         user_texts = self._text("user", action.proposed_at, until, strict=True)
         overlap = self.overlap(action.readback, rb_since, until)
-        if any(lexicon.has_negate(t) for t in user_texts):
+        negated = [t for t in user_texts if lexicon.has_negate(t)]
+        if negated and not (
+            action.kind == "record_promise"
+            and all(_YES_WITH_FILING_RESTRICTION.fullmatch(lexicon.normalize(t)) for t in negated)
+        ):
             return GuardResult(False, "client said no or wait", overlap)
+        if action.kind == "record_promise" and any(
+            lexicon.has_phrase(t, _CONDITIONAL_OR_UNCERTAIN) for t in user_texts
+        ):
+            return GuardResult(False, "no clear yes from the client", overlap)
         if not any(lexicon.has_affirm(t) for t in user_texts):
             return GuardResult(False, "no clear yes from the client", overlap)
         return GuardResult(True, None, overlap)

@@ -5,6 +5,7 @@ Every transition writes one audit-chain row. One open proposal per session.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -37,6 +38,9 @@ READBACK_TEMPLATES = {
     "Is that right?",
 }
 CLIENT_SAID_MAX = 40
+_BARE_WEEKDAY = re.compile(
+    r"(?:is )?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)", re.IGNORECASE
+)
 
 READBACK_INSTRUCTION = (
     "Say this readback sentence to the client now, exactly as written; it already asks "
@@ -98,6 +102,8 @@ def readback(
 ) -> str:
     plural = is_plural(label)
     said = clean_client_said(client_said)
+    if kind == "record_promise" and said and (weekday := _BARE_WEEKDAY.fullmatch(said)):
+        said = f"on {weekday[1].capitalize()}"
     template = ECHO_TEMPLATES.get(kind) if said else None
     return (template or READBACK_TEMPLATES[kind]).format(
         said=said or "",

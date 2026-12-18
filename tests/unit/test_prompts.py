@@ -104,3 +104,11 @@ def test_the_tool_description_maps_no_update_to_its_own_kind():
     desc = next(d for d in declarations() if d.name == "propose_action").description
     assert "record_client_no_update when they have no update" in desc
     assert "record_client_says_none only if they say it does not apply" in desc
+
+
+def test_open_proposal_is_resolved_before_the_next_item():
+    rule = _rule(3)
+    assert "before proposing another item" in rule
+    assert "confirm the open proposal" in rule
+    assert "don't file it yet" in rule
+    assert "refusal to record" in rule

@@ -44,7 +44,7 @@ def test_promise_echoes_the_clients_own_words_before_the_date():
         "18 December. Is that right?"
     )  # fmt: skip
     assert readback("record_promise", "Purchase invoices", "2026-12-21", TODAY, "Monday") == (
-        "Just to confirm: you'll send the purchase invoices Monday, so by Monday 21 December. "
+        "Just to confirm: you'll send the purchase invoices on Monday, so by Monday 21 December. "
         "Is that right?"
     )
 

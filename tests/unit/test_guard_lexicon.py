@@ -107,3 +107,70 @@ async def test_yes_at_the_same_instant_as_the_proposal_does_not_count(ledger, gu
     guard.mark_card_shown(a.id)
     clock.advance(1)
     assert (await guard.check(a)).reason == "no clear yes from the client"
+
+
+@pytest.mark.parametrize(("turn", "accepted"), [
+    ("Yes", True),
+    ("Yes, but don't file it yet", True),
+    ("Yes, but do not file it yet", True),
+    ("Yes, that's right, record it as promised for today. Don’t file anything yet though.", True),
+    ("No", False),
+    ("Not yet", False),
+    ("Don't record it", False),
+    ("Wait", False),
+    ("Stop", False),
+    ("Yes, but don't record it", False),
+    ("Yes, but don't do it yet", False),
+    ("Don't file it yet", False),
+    ("Yes, not yet. Don't file it.", False),
+    ("Yes, don't file it or record it yet", False),
+    ("Yes, but don't file it yet. Stop.", False),
+    ("Yes, if you don't file it yet", False),
+    ("Yes, unless you file it", False),
+    ("Yes, if you file it first", False),
+    ("Yes, provided that it is filed first", False),
+    ("Yes, as long as you file it first", False),
+    ("Yes, maybe", False),
+    ("Yes, I guess", False),
+    ("Yes, but don't send it yet", False),
+])  # fmt: skip
+async def test_promise_confirmation_scopes_the_filing_instruction(
+    ledger, guard, clock, turn, accepted
+):
+    action, _, _ = ledger.propose("s1", "record_promise", BANK, "Business bank statement",
+                                  "test", "voice", promised_for="2026-12-18")  # fmt: skip
+    clock.advance(0.1)
+    guard.observe("agent", action.readback)
+    clock.advance(0.1)
+    guard.observe("user", turn)
+    assert (await guard.check(action)).ok is accepted
+
+
+async def test_affirming_with_a_filing_instruction_still_needs_readback(ledger, guard, clock):
+    action, _, _ = ledger.propose("s1", "record_promise", BANK, "Business bank statement",
+                                  "test", "voice", promised_for="2026-12-18")  # fmt: skip
+    clock.advance(0.1)
+    guard.observe("user", "Yes, but don't file it yet")
+    assert (await guard.check(action)).reason == "no read-back yet"
+
+
+async def test_filing_exception_does_not_apply_to_receipt(ledger, guard, clock):
+    action = _propose(ledger)
+    clock.advance(0.1)
+    guard.observe("agent", action.readback)
+    clock.advance(0.1)
+    guard.observe("user", "Yes, but don't file it yet")
+    assert (await guard.check(action)).reason == "client said no or wait"
+
+
+async def test_filing_instruction_split_across_stream_fragments(ledger, guard, clock):
+    action, _, _ = ledger.propose("s1", "record_promise", BANK, "Business bank statement",
+                                  "test", "voice", promised_for="2026-12-18")  # fmt: skip
+    clock.advance(0.1)
+    guard.observe("agent", action.readback)
+    clock.advance(0.1)
+    guard.observe("user", "Yes.")
+    guard.observe("user", "Don't file it yet.")
+    assert (await guard.check(action)).ok
+    guard.observe("user", "Wait.")
+    assert not (await guard.check(action)).ok

@@ -97,7 +97,7 @@ async def test_different_dates_for_different_documents_are_separate_promises(
             "promised_for": when, "client_said": said}, "c")  # fmt: skip
         readbacks.append(p["readback"])
         await _confirm(router, guard, clock, p["action_id"])
-    assert "you'll send the purchase invoices Monday, so by Monday 21 December." in readbacks[1]
+    assert "you'll send the purchase invoices on Monday, so by Monday 21 December." in readbacks[1]
     assert backend.get_item(BANK)["promised_for"] == "2026-12-18"
     inv = backend.get_item("rehan-traders:2026-11:purchase_invoices")
     assert inv["status"] == "promised_pending" and inv["promised_for"] == "2026-12-21"
@@ -209,3 +209,14 @@ async def test_no_update_is_its_own_outcome_and_stays_outstanding(router, guard,
         "kind": "record_promise", "item_id": "credit_debit_notes", "summary": "later",
         "promised_for": "2026-12-21", "client_said": "Monday"}, "c3")  # fmt: skip
     assert "action_id" in p, p
+
+
+async def test_monday_readback_uses_checklist_plural_and_normalizes_date_fragment(router):
+    proposed = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "purchase_invoices", "summary": "Monday",
+        "promised_for": "2026-12-21", "client_said": "is Monday",
+    }, "c1")  # fmt: skip
+    assert proposed["readback"] == (
+        "Just to confirm: you'll send the purchase invoices on Monday, so by Monday 21 December. "
+        "Is that right?"
+    )
