@@ -130,6 +130,7 @@ const LABELS = {
   promised_pending: "Promised",
   received_pending_review: "Received · review",
   client_says_none_pending_review: "None this period · review",
+  client_no_update_pending_review: "No update yet",
   accepted: "Accepted",
   rejected: "Rejected",
 };
@@ -214,6 +215,7 @@ const OUTCOME = {
 
 const EXECUTED_HINT = {
   record_promise: "Noted as a promise. Nothing has arrived yet. Say \"undo\" to reverse it.",
+  record_client_no_update: "Noted that there is no update yet. It is still outstanding. Say \"undo\" to reverse it.",
   record_client_says_none: "Noted as not applying this period, pending the accountant's review. Say \"undo\" to reverse it.",
 };
 

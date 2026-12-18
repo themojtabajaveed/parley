@@ -9,6 +9,7 @@ ITEM_STATUSES = (
     "promised_pending",  # the client said they will provide it by promised_for; not received
     "received_pending_review",
     "client_says_none_pending_review",
+    "client_no_update_pending_review",  # the client has no update yet; still outstanding
     "accepted",
     "rejected",
 )

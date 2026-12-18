@@ -41,11 +41,11 @@ async def test_promise_is_promised_pending_with_its_date_not_received(router, gu
                                                                        backend, audit):  # fmt: skip
     res = await router.dispatch("propose_action", {
         "kind": "record_promise", "item_id": "bank_statement_business",
-        "summary": "Priya will get it to us today",
+        "summary": "Priya will get it to us today", "client_said": "today",
         "promised_for": "2026-12-18"}, "c1")  # fmt: skip
-    assert res["readback"] == (
-        "Just to confirm: you'll send the business bank statement by Friday 18 December. "
-        "Is that right?"
+    assert res["readback"] == (  # her own word first, then the date it means
+        "Just to confirm: you'll send the business bank statement today, so by Friday "
+        "18 December. Is that right?"
     )
     done = await _confirm(router, guard, clock, res["action_id"])
     assert done["status"] == "executed"
@@ -68,7 +68,8 @@ async def test_promised_item_can_be_received_later_and_undo_restores_the_promise
 ):
     p = await router.dispatch("propose_action", {
         "kind": "record_promise", "item_id": "bank_statement_business",
-        "summary": "by Monday", "promised_for": "2026-12-21"}, "c1")  # fmt: skip
+        "summary": "by Monday", "promised_for": "2026-12-21",
+        "client_said": "Monday"}, "c1")  # fmt: skip
     await _confirm(router, guard, clock, p["action_id"])
     r = await router.dispatch("propose_action", {
         "kind": "record_receipt", "item_id": "bank_statement_business",
@@ -88,12 +89,15 @@ async def test_promised_item_can_be_received_later_and_undo_restores_the_promise
 async def test_different_dates_for_different_documents_are_separate_promises(
     router, guard, clock, backend
 ):
-    for key, when in (("bank_statement_business", "2026-12-18"),
-                      ("purchase_invoices", "2026-12-21")):  # fmt: skip
+    readbacks = []
+    for key, when, said in (("bank_statement_business", "2026-12-18", "today"),
+                            ("purchase_invoices", "2026-12-21", "Monday")):  # fmt: skip
         p = await router.dispatch("propose_action", {
             "kind": "record_promise", "item_id": key, "summary": "promised",
-            "promised_for": when}, "c")  # fmt: skip
+            "promised_for": when, "client_said": said}, "c")  # fmt: skip
+        readbacks.append(p["readback"])
         await _confirm(router, guard, clock, p["action_id"])
+    assert "you'll send the purchase invoices Monday, so by Monday 21 December." in readbacks[1]
     assert backend.get_item(BANK)["promised_for"] == "2026-12-18"
     inv = backend.get_item("rehan-traders:2026-11:purchase_invoices")
     assert inv["status"] == "promised_pending" and inv["promised_for"] == "2026-12-21"
@@ -102,9 +106,20 @@ async def test_different_dates_for_different_documents_are_separate_promises(
 @pytest.mark.parametrize(
     ("args", "reason"),
     [
-        ({"kind": "record_promise"}, "record_promise needs promised_for"),
-        ({"kind": "record_promise", "promised_for": "Monday"}, "promised_for"),
-        ({"kind": "record_promise", "promised_for": "2026-12-17"}, "in the past"),
+        ({"kind": "record_promise", "client_said": "today"}, "record_promise needs promised_for"),
+        (
+            {"kind": "record_promise", "promised_for": "Monday", "client_said": "Monday"},
+            "promised_for",
+        ),
+        (
+            {"kind": "record_promise", "promised_for": "2026-12-17", "client_said": "yesterday"},
+            "in the past",
+        ),
+        ({"kind": "record_promise", "promised_for": "2026-12-21"}, "needs client_said"),
+        (
+            {"kind": "record_promise", "promised_for": "2026-12-21", "client_said": "x" * 41},
+            "client_said",
+        ),
         ({"kind": "record_receipt", "promised_for": "2026-12-21"}, "only for record_promise"),
     ],
 )
@@ -154,3 +169,43 @@ def test_an_existing_database_gains_the_promise_columns(tmp_path):
     assert {"promised_for", "prev_promised_for"} <= cols["actions"]
     db.migrate(conn)  # idempotent
     conn.close()
+
+
+async def test_client_said_is_stored_on_the_action_and_in_the_audit_row(router, ledger, audit):
+    res = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "purchase_invoices", "summary": "next week",
+        "promised_for": "2026-12-21", "client_said": "  Monday. "}, "c1")  # fmt: skip
+    a = ledger.get(res["action_id"])
+    assert a.client_said == "Monday" and a.promised_for == "2026-12-21"
+    rows = [r["payload_json"] for r in audit.conn.execute("SELECT payload_json FROM audit")]
+    assert '"client_said":"Monday"' in rows[-1]
+
+
+def test_ledger_falls_back_to_the_date_only_readback_without_client_said(ledger):
+    a, _, _ = ledger.propose("s1", "record_promise", BANK, "Business bank statement", "x",
+                             "voice", promised_for="2026-12-18")  # fmt: skip
+    assert a.readback == (
+        "Just to confirm: you'll send the business bank statement by Friday 18 December. "
+        "Is that right?"
+    )
+
+
+async def test_no_update_is_its_own_outcome_and_stays_outstanding(router, guard, clock, backend):
+    notes = "rehan-traders:2026-11:credit_debit_notes"
+    res = await router.dispatch("propose_action", {
+        "kind": "record_client_no_update", "item_id": "credit_debit_notes",
+        "summary": "no update on notes", "client_said": "not right now"}, "c1")  # fmt: skip
+    assert res["readback"] == (
+        "Just to confirm: not right now, so you don't have an update on the credit and debit "
+        "notes yet. Is that right?"
+    )
+    done = await _confirm(router, guard, clock, res["action_id"])
+    assert "never say it was received or does not apply" in done["instruction"]
+    item = backend.get_item(notes)
+    assert item["status"] == "client_no_update_pending_review"
+    assert item["status"] not in {"received_pending_review", "client_says_none_pending_review"}
+    # still outstanding: it can be promised or received later
+    p = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "credit_debit_notes", "summary": "later",
+        "promised_for": "2026-12-21", "client_said": "Monday"}, "c3")  # fmt: skip
+    assert "action_id" in p, p

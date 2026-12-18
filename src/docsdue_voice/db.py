@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS actions (
     reason TEXT,
     seq INTEGER NOT NULL,
     promised_for TEXT,
-    prev_promised_for TEXT
+    prev_promised_for TEXT,
+    client_said TEXT
 );
 CREATE INDEX IF NOT EXISTS actions_session ON actions(session_id, seq);
 CREATE TABLE IF NOT EXISTS audit (
@@ -66,6 +67,7 @@ ADDED_COLUMNS = (
     ("items", "promised_for", "TEXT"),
     ("actions", "promised_for", "TEXT"),
     ("actions", "prev_promised_for", "TEXT"),
+    ("actions", "client_said", "TEXT"),
 )
 
 

@@ -17,16 +17,26 @@ from docsdue_voice.ledger.audit import AuditLog
 from docsdue_voice.ledger.guard import ReadbackGuard
 from docsdue_voice.ledger.models import TARGET_STATUS, Action
 
-# Spoken to the client, so plain conversational English built only from the item's label
-# and, for a promise, the date. Never the model's summary (that stays in the audit row),
-# never a status, id or field name.
+# Spoken to the client, so plain conversational English built only from the item's label,
+# the client's own words for when (client_said) and, for a promise, the date. Never the
+# model's summary (that stays in the audit row), never a status, id or field name.
+# The client's words come first, so a misheard "today" is caught before the date is read.
+ECHO_TEMPLATES = {
+    "record_promise": "Just to confirm: you'll send {thing} {said}, so by {when}. Is that right?",
+    "record_client_no_update": "Just to confirm: {said}, so you don't have an update on {thing} "
+    "yet. Is that right?",
+}
+# Without client_said (the router requires it for a promise; these are the fallback).
 READBACK_TEMPLATES = {
     "record_promise": "Just to confirm: you'll send {thing} by {when}. Is that right?",
     "record_receipt": "Just to confirm: {thing} {be} with us now, and I've noted {it} for the "
     "accountant to review. Is that right?",
     "record_client_says_none": "Just to confirm: you're telling me {thing} {do} apply this "
     "period. Is that right?",
+    "record_client_no_update": "Just to confirm: you don't have an update on {thing} yet. "
+    "Is that right?",
 }
+CLIENT_SAID_MAX = 40
 
 READBACK_INSTRUCTION = (
     "Say this readback sentence to the client now, exactly as written; it already asks "
@@ -43,10 +53,12 @@ EXECUTED_INSTRUCTION = {
     "few words.",
     "record_client_says_none": "Noted as not applying this period, for the accountant to "
     "review. Thank the client in a few words.",
+    "record_client_no_update": "Noted that there is no update yet; it is still outstanding. "
+    "Thank the client in a few words and never say it was received or does not apply.",
 }
 
-# A promised item can still be recorded as received (or re-promised) later.
-PROPOSABLE_FROM = {"missing", "promised_pending"}
+# Outstanding items: a promised item, or one with no update yet, can still be recorded later.
+PROPOSABLE_FROM = {"missing", "promised_pending", "client_no_update_pending_review"}
 
 
 def spoken_label(label: str) -> str:
@@ -67,9 +79,28 @@ def spoken_date(iso: str, today: date) -> str:
     return out if d.year == today.year else f"{out} {d.year}"
 
 
-def readback(kind: str, label: str, promised_for: str | None, today: date) -> str:
+def clean_client_said(text: str | None) -> str | None:
+    """The client's words as spoken back: one line, no trailing punctuation; None if empty."""
+    if text is None:
+        return None
+    text = " ".join(text.split()).strip(" .,;:!?")
+    if not text:
+        return None
+    if len(text) > CLIENT_SAID_MAX:
+        raise ValueError(f"client_said is longer than {CLIENT_SAID_MAX} characters")
+    if any(c in text for c in "_:{}[]<>"):
+        raise ValueError("client_said must be the client's own words, not an id or a field")
+    return text
+
+
+def readback(
+    kind: str, label: str, promised_for: str | None, today: date, client_said: str | None = None
+) -> str:
     plural = is_plural(label)
-    return READBACK_TEMPLATES[kind].format(
+    said = clean_client_said(client_said)
+    template = ECHO_TEMPLATES.get(kind) if said else None
+    return (template or READBACK_TEMPLATES[kind]).format(
+        said=said or "",
         thing=spoken_label(label),
         be="are" if plural else "is",
         it="them" if plural else "it",
@@ -119,10 +150,11 @@ class Ledger:
         self.conn.execute(
             "INSERT OR REPLACE INTO actions (id, session_id, kind, item_id, summary, readback, "
             "status, proposed_at, executed_at, prev_item_status, actor, reason, seq, "
-            "promised_for, prev_promised_for) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "promised_for, prev_promised_for, client_said) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (a.id, a.session_id, a.kind, a.item_id, a.summary, a.readback, a.status,
              a.proposed_at, a.executed_at, a.prev_item_status, a.actor, a.reason, a.seq,
-             a.promised_for, a.prev_promised_for),
+             a.promised_for, a.prev_promised_for, a.client_said),
         )  # fmt: skip
 
     def _transition(self, a: Action, status: str, actor: str, event: str, **extra) -> dict:
@@ -135,6 +167,8 @@ class Ledger:
                    "prev_item_status": a.prev_item_status}  # fmt: skip
         if a.promised_for is not None:
             payload["promised_for"] = a.promised_for
+        if a.client_said is not None:
+            payload["client_said"] = a.client_said
         row = self.audit.append(a.session_id, actor, event, a.id, payload)
         return row
 
@@ -148,6 +182,7 @@ class Ledger:
         summary: str,
         actor: str,
         promised_for: str | None = None,
+        client_said: str | None = None,
     ) -> tuple[Action, dict, list[tuple[Action, dict]]]:
         """Create a PROPOSED action. Returns (action, audit_row, [(superseded, audit_row)]).
 
@@ -162,6 +197,10 @@ class Ledger:
                 promised_for = date.fromisoformat(promised_for).isoformat()
             except ValueError:
                 raise LedgerError("promised_for must be a date as yyyy-mm-dd") from None
+        try:
+            client_said = clean_client_said(client_said)
+        except ValueError as e:
+            raise LedgerError(str(e)) from None
         current = self.backend.get_item(item_id)["status"]
         if current not in PROPOSABLE_FROM:
             raise LedgerError(f"item is already {current}")
@@ -181,8 +220,11 @@ class Ledger:
                 kind=kind,  # type: ignore[arg-type]
                 item_id=item_id,
                 summary=summary,
-                readback=readback(kind, label, promised_for, date.fromtimestamp(self.clock())),
+                readback=readback(
+                    kind, label, promised_for, date.fromtimestamp(self.clock()), client_said
+                ),
                 promised_for=promised_for,
+                client_said=client_said,
                 status="PROPOSED",
                 proposed_at=self.clock(),
                 actor=actor,
@@ -192,7 +234,8 @@ class Ledger:
             row = self.audit.append(
                 session_id, actor, "proposed", a.id,
                 {"status": "PROPOSED", "kind": kind, "item_id": item_id, "summary": summary}
-                | ({"promised_for": promised_for} if promised_for else {}),
+                | ({"promised_for": promised_for} if promised_for else {})
+                | ({"client_said": client_said} if client_said else {}),
             )  # fmt: skip
             return a, row, superseded
 

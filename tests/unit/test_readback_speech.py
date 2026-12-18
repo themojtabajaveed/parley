@@ -33,14 +33,45 @@ def _all_readbacks():
     for kind in TARGET_STATUS:
         for label in LABELS:
             when = "2026-12-21" if kind == "record_promise" else None
-            yield kind, label, readback(kind, label, when, TODAY)
+            for said in (None, "Monday", "not right now"):
+                yield kind, label, readback(kind, label, when, TODAY, said)
 
 
-def test_the_three_shapes():
+def test_promise_echoes_the_clients_own_words_before_the_date():
+    assert readback("record_promise", "Business bank statement", "2026-12-18", TODAY,
+                    "today") == (
+        "Just to confirm: you'll send the business bank statement today, so by Friday "
+        "18 December. Is that right?"
+    )  # fmt: skip
+    assert readback("record_promise", "Purchase invoices", "2026-12-21", TODAY, "Monday") == (
+        "Just to confirm: you'll send the purchase invoices Monday, so by Monday 21 December. "
+        "Is that right?"
+    )
+
+
+def test_no_update_readback_with_and_without_the_clients_words():
+    assert readback("record_client_no_update", "Credit and debit notes", None, TODAY) == (
+        "Just to confirm: you don't have an update on the credit and debit notes yet. "
+        "Is that right?"
+    )
+    assert readback("record_client_no_update", "Credit and debit notes", None, TODAY,
+                    "not right now") == (
+        "Just to confirm: not right now, so you don't have an update on the credit and debit "
+        "notes yet. Is that right?"
+    )  # fmt: skip
+
+
+def test_no_update_has_its_own_target_status():
+    assert TARGET_STATUS["record_client_no_update"] == "client_no_update_pending_review"
+    assert TARGET_STATUS["record_client_no_update"] not in {
+        TARGET_STATUS["record_receipt"], TARGET_STATUS["record_client_says_none"]}  # fmt: skip
+
+
+def test_the_shapes_without_client_said():
     assert readback("record_promise", "Business bank statement", "2026-12-18", TODAY) == (
         "Just to confirm: you'll send the business bank statement by Friday 18 December. "
         "Is that right?"
-    )
+    )  # the fallback when client_said is missing
     assert readback("record_receipt", "Business bank statement", None, TODAY) == (
         "Just to confirm: the business bank statement is with us now, and I've noted it for "
         "the accountant to review. Is that right?"
@@ -85,3 +116,9 @@ def test_instruction_forbids_reading_tool_output_aloud():
     low = READBACK_INSTRUCTION.lower()
     assert "exactly as written" in low and "no ids, field names or statuses" in low
     assert "next turn" in low  # the yes-in-a-later-turn rule is kept
+
+
+@pytest.mark.parametrize("bad", ["bank_statement_business", "status: received", "x" * 41])
+def test_client_said_cannot_smuggle_ids_or_long_text_into_speech(bad):
+    with pytest.raises(ValueError):
+        readback("record_promise", "Sales invoices", "2026-12-21", TODAY, bad)

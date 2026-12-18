@@ -47,15 +47,20 @@ class NoArgs(_Args):
 
 
 class ProposeArgs(_Args):
-    kind: Literal["record_receipt", "record_promise", "record_client_says_none"]
+    kind: Literal[
+        "record_receipt", "record_promise", "record_client_says_none", "record_client_no_update"
+    ]
     item_id: str = Field(min_length=1, max_length=120)
     summary: str = Field(min_length=1, max_length=120)
     promised_for: date | None = None  # ISO yyyy-mm-dd; record_promise only
+    client_said: str | None = Field(default=None, max_length=40)  # their words: "today"
 
     @model_validator(mode="after")
     def _promise_has_date(self) -> ProposeArgs:
         if self.kind == "record_promise" and self.promised_for is None:
             raise ValueError("record_promise needs promised_for")
+        if self.kind == "record_promise" and not (self.client_said or "").strip():
+            raise ValueError("record_promise needs client_said: the client's own words for when")
         if self.kind != "record_promise" and self.promised_for is not None:
             raise ValueError("promised_for is only for record_promise")
         return self
@@ -179,7 +184,7 @@ class ToolRouter:
         try:
             a, row, superseded = self.ledger.propose(
                 self.ctx.session_id, args.kind, full, label, args.summary, ACTOR,
-                promised_for=promised_for,
+                promised_for=promised_for, client_said=args.client_said,
             )  # fmt: skip
         except LedgerError as e:
             return {"status": "error", "reason": str(e), "ledger_head": self._head()}

@@ -261,6 +261,7 @@ body[data-call=idle] #stop { display: none; }
 .glyph { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--st); position: relative; justify-self: center; }
 [data-status=missing] { --st: var(--missing); --st-bg: var(--missing-bg); }
 [data-status=promised_pending] { --st: var(--missing); --st-bg: var(--missing-bg); }
+[data-status=client_no_update_pending_review] { --st: var(--missing); --st-bg: var(--missing-bg); }
 [data-status=received_pending_review] { --st: var(--review); --st-bg: var(--review-bg); }
 [data-status=client_says_none_pending_review] { --st: var(--none); --st-bg: var(--none-bg); }
 [data-status=accepted] { --st: var(--ok); --st-bg: var(--ok-bg); }
