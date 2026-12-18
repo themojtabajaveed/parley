@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
 from starlette.websockets import WebSocketDisconnect
 
-from docsdue_voice.app import create_app
+from docsdue_voice.app import create_app, reap
 from docsdue_voice.config import Settings
 from docsdue_voice.live import fake
 from tests.conftest import PLACEHOLDER_KEY
@@ -221,6 +221,30 @@ def test_client_gone_mid_connect_leaves_no_live_session(tmp_path):
         assert (len(entered), len(left)) == (1, 1)
         assert _our_pending_tasks(c) == set()
         assert not app.state.chirp_slots.locked()
+
+
+async def test_reap_lets_the_callers_own_cancellation_through():
+    """The root of the connect-and-leave flake: gather replaced the canceller's CancelledError
+    with the cancelled helper's bare one, so anyio's cancel scope let it escape the route."""
+    helper = asyncio.create_task(asyncio.Event().wait())
+    await asyncio.sleep(0)
+    cleanup = asyncio.create_task(reap(helper))
+    await asyncio.sleep(0)  # cleanup has cancelled the helper and waits for it
+    cleanup.cancel("from the canceller")  # before the helper has finished
+    with pytest.raises(asyncio.CancelledError) as e:
+        await cleanup
+    assert e.value.args == ("from the canceller",) and helper.cancelled()
+
+
+def test_connect_and_leave_at_once_never_leaks_a_cancellation_or_a_slot(tmp_path):
+    for i in range(200):  # the race was about 1 in 300-700 connections
+        app = create_app(_settings(tmp_path),
+                         connect_fn=fake.fake_connect([fake.FakeLiveSession()]))  # fmt: skip
+        with TestClient(app, base_url=BASE).websocket_connect(URL):
+            pass  # no CancelledError may come out of here
+        assert app.state.chirp["open"] == 0, i
+        assert not app.state.chirp_slots.locked(), i
+        assert app.state.chirp_slots._value == app.state.settings.chirp_max_sessions, i
 
 
 # ---- capacity --------------------------------------------------------------------------

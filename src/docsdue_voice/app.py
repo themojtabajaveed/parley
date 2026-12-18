@@ -435,11 +435,9 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
                 sink.fail("All voice sessions are busy. Try again shortly.")
         finally:
             try:
-                read_task.cancel()
-                await asyncio.gather(read_task, return_exceptions=True)
+                await reap(read_task)
                 await sink.drain()  # let the client hear why, if we are closing on an error
-                writer.cancel()
-                await asyncio.gather(writer, return_exceptions=True)
+                await reap(writer)
                 if sink.close_code is None:
                     with contextlib.suppress(Exception):
                         await ws.close(code=chirp.NORMAL_CLOSE)
@@ -450,6 +448,20 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
                 log.info("chirp %s closed: %d frames out", sink.session_id, sink.frames_out)
 
     return app
+
+
+async def reap(*tasks: asyncio.Task) -> None:
+    """Cancel helper tasks and wait until they have finished.
+
+    asyncio.wait, not gather: if this handler is itself cancelled while it waits (the server
+    or the ASGI test portal cancelling the connection), gather would raise the helper's own
+    bare CancelledError in place of the one delivered to us. The canceller (anyio's cancel
+    scope) then does not recognise it as its own cancellation and lets it escape the route.
+    asyncio.wait never raises a child's result, so our own cancellation is what propagates.
+    """
+    for t in tasks:
+        t.cancel()
+    await asyncio.wait(tasks)
 
 
 def create_app_from_env() -> FastAPI:

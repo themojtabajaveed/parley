@@ -124,7 +124,9 @@ class LiveBridge:
             for t in list(self._tools.values()):
                 t.cancel()
             if self._tools:
-                await asyncio.gather(*self._tools.values(), return_exceptions=True)
+                # wait, not gather: a cancelled caller must keep its own CancelledError
+                # (gather would raise a tool task's bare one instead; see app.reap).
+                await asyncio.wait(list(self._tools.values()))
 
     # ---- uplink ----------------------------------------------------------------------
     def _buffer_pcm(self, pcm: bytes) -> None:
