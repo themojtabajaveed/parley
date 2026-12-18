@@ -1,0 +1,35 @@
+"""Ledger data model."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel
+
+ActionKind = Literal["record_receipt", "record_client_says_none"]
+ActionStatus = Literal["PROPOSED", "EXECUTED", "CANCELLED", "UNDONE", "EXPIRED"]
+
+# What each kind moves an item to. Only the accountant sets accepted/rejected (M2).
+TARGET_STATUS: dict[str, str] = {
+    "record_receipt": "received_pending_review",
+    "record_client_says_none": "client_says_none_pending_review",
+}
+
+
+class Action(BaseModel):
+    id: str
+    session_id: str
+    kind: ActionKind
+    item_id: str
+    summary: str
+    readback: str
+    status: ActionStatus
+    proposed_at: float
+    executed_at: float | None = None
+    prev_item_status: str | None = None
+    actor: str
+    reason: str | None = None
+    seq: int = 0
+
+    def head(self) -> dict:
+        return {"id": self.id, "kind": self.kind, "item_id": self.item_id, "status": self.status}

@@ -1,0 +1,26 @@
+# Synthetic clients only. Names end " (SYN)", emails use @example.invalid, tax ids contain SYNTH.
+clients:
+  - client_id: rehan-traders
+    name: Rehan Traders (SYN)
+    regime: gst
+    tax_id: 27SYNTH0001A1Z5
+    email: rehan@example.invalid
+    template: gst_monthly
+    period: "2026-11"
+    period_start: "2026-11-01"
+    period_end: "2026-11-30"
+    statuses:
+      bank_statement_business: missing
+      purchase_invoices: missing
+      credit_debit_notes: missing
+      sales_invoices: accepted
+      expense_bills: accepted
+  - client_id: kestrel-joinery
+    name: Kestrel Joinery (SYN)
+    regime: uk_vat
+    tax_id: GBSYNTH000001
+    email: kestrel@example.invalid
+    template: uk_vat_quarterly
+    period: "2026-05"
+    period_start: "2026-05-01"
+    period_end: "2026-07-31"

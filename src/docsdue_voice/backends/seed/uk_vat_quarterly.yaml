@@ -1,0 +1,7 @@
+template_id: uk_vat_quarterly
+regime: uk_vat
+notice: "Records a firm may request for this period. Illustrative, not tax advice; the accountant decides what applies."
+items:
+  - {key: sales_invoices, label: Sales invoices}
+  - {key: purchase_invoices, label: Purchase invoices}
+  - {key: bank_statements, label: Bank statements}

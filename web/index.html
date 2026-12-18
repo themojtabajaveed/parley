@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>DocsDue Voice</title>
+  <link rel="stylesheet" href="/web/styles.css">
+</head>
+<body data-call="idle">
+  <a class="skip" href="#checklist-h">Skip to documents</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="2.5" width="13" height="19" rx="2.5" />
+        <path d="M7 8h6M7 12h4" />
+        <path class="tick" d="m12.5 16.5 2.4 2.4 5.1-5.6" />
+      </svg>
+      <span class="brand-name">DocsDue</span><span class="brand-sub">Voice</span>
+    </div>
+
+    <div class="context">
+      <label class="ctx-label" for="client-select">Client</label>
+      <div class="ctx-select">
+        <select id="client-select"></select>
+      </div>
+    </div>
+
+    <div class="callbar" role="group" aria-label="Call controls">
+      <span class="mini-state" aria-hidden="true"><span class="dot"></span><span id="mini-state-text">Ready</span></span>
+      <button id="start" class="btn btn-primary" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        Start call
+      </button>
+      <button id="stop" class="btn btn-quiet" type="button" disabled>End call</button>
+    </div>
+  </header>
+
+  <section id="pending" class="confirm" hidden aria-labelledby="confirm-kicker" data-variant="proposed">
+    <div class="confirm-inner">
+      <div class="confirm-icon" aria-hidden="true"></div>
+      <div class="confirm-body">
+        <p class="confirm-kicker" id="confirm-kicker">Waiting for the client's yes</p>
+        <p id="pending-readback" class="confirm-readback"></p>
+        <p class="confirm-hint" id="confirm-hint"></p>
+      </div>
+      <code class="confirm-hash" id="confirm-hash" hidden></code>
+    </div>
+  </section>
+
+  <div class="masthead">
+    <p class="kicker" id="kicker">Month-end collection</p>
+    <h1 class="headline"><span id="client-name">Choose a client</span><a class="star" href="#footnote" aria-label="About this data, see footnote">*</a></h1>
+    <p class="summary" id="summary">Start a call and the agent asks the client what is still due, proposes each record, and waits for their yes.</p>
+  </div>
+
+  <main class="layout">
+    <section class="card docs" aria-labelledby="checklist-h">
+      <div class="card-head">
+        <h2 id="checklist-h" tabindex="-1">Documents</h2>
+        <span class="period" id="period-label"></span>
+      </div>
+      <div class="progress">
+        <p class="progress-text" id="progress-text"></p>
+        <div class="progress-bar" id="progress-bar" aria-hidden="true"></div>
+      </div>
+      <ul id="checklist-body" class="items" aria-label="Document checklist">
+        <li class="items-empty">Start a call to load this client's checklist.</li>
+      </ul>
+      <p id="notice" class="notice"></p>
+    </section>
+
+    <section class="card call" aria-labelledby="call-h">
+      <div class="card-head">
+        <h2 id="call-h">Call</h2>
+        <div class="stats">
+          <span class="stat" id="latency-chip" title="From the client's last words to the agent's voice">turn — ms</span>
+          <span class="stat" id="latency-stats">p50 — · p95 — · n 0</span>
+          <span class="stat mode" title="Active voice backend (from the server's VOICE_BACKEND)" id="backend">…</span>
+          <span class="stat" id="voice-out" data-mode="fallback" hidden title="What produced the last spoken reply">audio: —</span>
+        </div>
+      </div>
+
+      <div class="state" aria-hidden="true">
+        <span class="viz"><i></i><i></i><i></i><i></i></span>
+        <span class="state-copy">
+          <span class="state-text" id="state-text">Ready</span>
+          <span class="state-sub" id="state-sub">Start the call when the client is on the line.</span>
+        </span>
+      </div>
+      <p id="status" class="visually-hidden" role="status" aria-live="polite">Ready</p>
+      <p id="announce" class="visually-hidden" aria-live="polite"></p>
+      <span id="phase" hidden data-phase="idle">idle</span>
+      <div class="meter" data-mode="live" hidden aria-hidden="true"><div id="meter-bar"></div></div>
+
+      <div id="alert" class="alert" role="alert" hidden></div>
+
+      <div class="convo">
+        <button id="earlier" class="earlier" type="button" hidden aria-controls="captions"></button>
+        <div id="captions" class="transcript" aria-live="polite" aria-label="Transcript">
+          <p class="transcript-empty">The conversation shows here. Speak Hindi, Hinglish or English, or type what the client says.</p>
+        </div>
+      </div>
+      <p id="interim" class="interim" aria-hidden="true"></p>
+
+      <div class="composer" data-mode="fallback" hidden>
+        <form id="typed" class="typed">
+          <label class="attach" title="Attach a photo of a document">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11.5-7.6 7.6a5 5 0 0 1-7.1-7.1l8-8a3.3 3.3 0 0 1 4.7 4.7l-8 8a1.7 1.7 0 0 1-2.4-2.4l7.3-7.3"/></svg>
+            <span class="visually-hidden">Attach a photo of a document</span>
+            <input id="photo" type="file" accept="image/jpeg,image/png" capture="environment" disabled>
+          </label>
+          <input id="typed-text" type="text" maxlength="500" autocomplete="off"
+                 placeholder="Type what the client says" aria-label="Typed client turn">
+          <button id="typed-submit" class="btn btn-ink" type="submit" disabled>Add</button>
+        </form>
+        <div class="composer-foot">
+          <label class="lang">Speech
+            <select id="lang" aria-label="Recognition language">
+              <option value="hi-IN">Hindi / Hinglish</option>
+              <option value="en-IN">English (India)</option>
+            </select>
+          </label>
+          <span class="privacy">Chrome sends mic audio to Google's speech service.</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="card audit" aria-labelledby="audit-h">
+      <details id="audit" open>
+        <summary>
+          <h2 id="audit-h">Audit trail</h2>
+          <span class="count" id="audit-count">0</span>
+          <span class="chev" aria-hidden="true"></span>
+        </summary>
+        <ol id="timeline-body" class="timeline"></ol>
+        <p class="timeline-empty">Tool calls, proposals and their hashes land here.</p>
+      </details>
+    </aside>
+  </main>
+
+  <footer class="foot" id="footnote">
+    <p><span class="foot-star" aria-hidden="true">*</span> Synthetic demo data. Nothing is sent.</p>
+  </footer>
+
+  <script src="/web/app.js" type="module"></script>
+</body>
+</html>

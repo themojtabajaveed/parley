@@ -1,0 +1,9 @@
+template_id: gst_monthly
+regime: gst
+notice: "Records a firm may request for this period. Illustrative, not tax advice; the accountant decides what applies."
+items:
+  - {key: sales_invoices, label: Sales invoices}
+  - {key: purchase_invoices, label: Purchase invoices}
+  - {key: bank_statement_business, label: Business bank statement}
+  - {key: credit_debit_notes, label: Credit and debit notes}
+  - {key: expense_bills, label: Expense bills}
