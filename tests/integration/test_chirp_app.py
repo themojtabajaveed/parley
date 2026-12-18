@@ -269,3 +269,74 @@ def test_client_that_leaves_while_queued_never_opens_live_or_strands_a_slot(tmp_
             _wait_for(lambda: connect.open == 1)
         _wait_for(lambda: connect.open == 0)
         assert _our_pending_tasks(c) == set()
+
+
+# ---- end of call -----------------------------------------------------------------------
+def _read_utterance(ws) -> tuple[dict, list[bytes], dict]:
+    started, frames, done = _event(ws), [], None
+    while done is None:
+        msg = ws.receive()
+        if msg.get("bytes") is not None:
+            frames.append(msg["bytes"])
+        else:
+            done = json.loads(msg["text"])
+    return started, frames, done
+
+
+def test_farewell_exchange_closes_1000_after_the_goodbye_and_ends_live(tmp_path):
+    script: list = []
+    session = fake.FakeLiveSession([script])
+
+    async def until_audio_reaches_live():
+        while not session.sent_of("realtime_input"):
+            await asyncio.sleep(0.005)
+
+    script += [until_audio_reaches_live, fake.transcript("user", "No, that's all. Thanks, bye!"),
+               fake.audio(PCM_24K), fake.transcript("agent", "Thank you Priya, goodbye!"),
+               fake.turn_complete(),
+               fake.audio(PCM_24K), fake.transcript("agent", "Goodbye!"),  # a repeat: dropped
+               fake.turn_complete(), asyncio.Event().wait]  # fmt: skip
+    connect = tracking(fake.fake_connect([session]))
+    app = create_app(_settings(tmp_path), connect_fn=connect)
+    with TestClient(app, base_url=BASE) as c:
+        with c.websocket_connect(URL) as ws:
+            ws.send_bytes(FRAME_16K)
+            started, frames, done = _read_utterance(ws)
+            assert (started["type"], done["type"]) == ("speech.started", "speech.completed")
+            assert sum(map(len, frames)) == len(PCM_24K) * 2 // 3  # the goodbye, whole
+            with pytest.raises(WebSocketDisconnect) as e:
+                ws.receive_text()
+            assert e.value.code == 1000
+        _wait_for(lambda: app.state.chirp["open"] == 0)
+        assert (connect.open, connect.closed) == (0, 1)  # the Live session was closed
+        assert _our_pending_tasks(c) == set()
+        assert not app.state.chirp_slots.locked()
+
+
+def test_agent_bye_alone_does_not_close_while_the_client_has_more(tmp_path):
+    script: list = []
+    session = fake.FakeLiveSession([script])
+
+    def until_frames(n):
+        async def wait():
+            while len(session.sent_of("realtime_input")) < n:
+                await asyncio.sleep(0.005)
+
+        return wait
+
+    script += [until_frames(1),
+               fake.transcript("user", "I'll send the purchase invoices on Monday"),
+               fake.audio(PCM_24K), fake.transcript("agent", "Okay, bye!"), fake.turn_complete(),
+               until_frames(2), fake.transcript("user", "Also the sales invoices"),
+               fake.audio(PCM_24K), fake.transcript("agent", "Noted."),
+               fake.turn_complete()]  # fmt: skip
+    connect = tracking(fake.fake_connect([session]))
+    app = create_app(_settings(tmp_path), connect_fn=connect)
+    with TestClient(app, base_url=BASE) as c:
+        with c.websocket_connect(URL) as ws:
+            ws.send_bytes(FRAME_16K)
+            assert _read_utterance(ws)[2]["type"] == "speech.completed"
+            ws.send_bytes(FRAME_16K)  # the line is still open and Live still hears the client
+            assert _read_utterance(ws)[2]["type"] == "speech.completed"
+            assert connect.open == 1
+        _wait_for(lambda: app.state.chirp["open"] == 0 and connect.open == 0)

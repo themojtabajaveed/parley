@@ -69,3 +69,12 @@ def classify(text: str) -> str:
     if has_affirm(text):
         return "affirm"
     return "none"
+
+
+def compile_phrases(raw: list[str]) -> list[tuple[str, ...]]:
+    """Public form of the phrase list, for other lexicons (live/closing.py)."""
+    return _phrases(raw)
+
+
+def has_phrase(text: str, phrases: list[tuple[str, ...]]) -> bool:
+    return _contains(tokens(text), phrases)

@@ -347,7 +347,8 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
                     sink.client_error(e.code, e.message)
                     continue
                 if isinstance(frame, chirp.AudioIn):
-                    await inbound.put(frame)
+                    if not sink.farewell:  # the call has ended: nothing more reaches Live
+                        await inbound.put(frame)
                 elif isinstance(frame, chirp.ClientError):
                     log.warning("chirp %s peer error %s: %s", sid, frame.code, frame.message)
                 else:  # Live has its own VAD; Cekura's speech events are informational
@@ -419,6 +420,9 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
         inbound: asyncio.Queue = asyncio.Queue(maxsize=500)
         writer = asyncio.create_task(sink.run())
         read_task = asyncio.create_task(chirp_reader(ws, sink, inbound))
+        # After a goodbye the writer closes 1000; ending the reader puts Stop on inbound,
+        # which ends the Live session.
+        sink.on_farewell = read_task.cancel
         log.info("chirp %s open: %s %s", sink.session_id, start.client_id, start.period)
         try:
             if await take_chirp_slot(read_task):

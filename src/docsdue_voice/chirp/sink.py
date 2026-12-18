@@ -10,6 +10,11 @@ with INVALID_MESSAGE.
   error live_unavailable or protocol -> session.error INTERNAL_ERROR, then close 1011
   transcript                  -> the log at INFO with the session id (Cekura returns nothing)
   everything else (status, turn start, tool, ledger, checklist) -> dropped
+
+End of call (live/closing.py): when a completed agent turn is a goodbye and the client's last
+turn was a goodbye or "nothing else", the turn's audio and speech.completed are written, then
+the socket is closed with 1000 and on_farewell runs (the route ends the Live session there).
+After that decision, audio and events from the bridge are ignored.
 """
 
 from __future__ import annotations
@@ -19,9 +24,11 @@ import contextlib
 import logging
 import uuid
 from collections import deque
+from collections.abc import Callable
 
 from docsdue_voice.chirp import protocol
 from docsdue_voice.chirp.audio import Reframer, Resampler24to16
+from docsdue_voice.live.closing import FarewellTracker
 
 log = logging.getLogger("docsdue_voice.chirp")
 
@@ -33,7 +40,9 @@ class ChirpSink:
         self.ws = ws
         self.session_id = session_id
         self.utterance_id: str | None = None
-        self.close_code: int | None = None  # set once we have decided to close with an error
+        self.close_code: int | None = None  # set once we have decided to close
+        self.farewell = False  # the call ended with a goodbye (close 1000)
+        self.on_farewell: Callable[[], None] | None = None  # runs once the 1000 close is sent
         self.frames_out = 0
         self.bytes_out = 0
         self._q: deque[tuple[str, bytes | str | int]] = deque()
@@ -42,6 +51,7 @@ class ChirpSink:
         self._idle.set()
         self._resampler = Resampler24to16()
         self._reframer = Reframer()
+        self._farewell = FarewellTracker()
 
     # ---- queueing --------------------------------------------------------------------
     def _put(self, kind: str, payload: bytes | str | int) -> None:
@@ -66,6 +76,7 @@ class ChirpSink:
         if self.close_code is not None:
             return
         if self.utterance_id is None:
+            self._farewell.agent_audio()
             self.utterance_id = str(uuid.uuid4())
             self._text(protocol.SPEECH_STARTED, utterance_id=self.utterance_id)
         self._frames(self._reframer.push(self._resampler.process(pcm)))
@@ -74,14 +85,22 @@ class ChirpSink:
         if self.close_code is not None:
             return
         if kind == "transcript":
-            log.info("chirp %s %s: %s", self.session_id, fields.get("role"), fields.get("text"))
+            role, text = fields.get("role"), fields.get("text") or ""
+            log.info("chirp %s %s: %s", self.session_id, role, text)
+            if role == "user":
+                self._farewell.client(text)
+            elif role == "agent" and self._farewell.agent(text):
+                self._say_goodbye()  # a late transcript of a turn already fully queued
         elif kind == "turn" and fields.get("complete"):
             self._frames(self._reframer.push(self._resampler.flush()))
             tail = self._reframer.flush()
             if tail:
                 self._put("b", tail)
             self._end_utterance()
+            if self._farewell.turn_complete():
+                self._say_goodbye()
         elif kind == "interrupted":
+            self._farewell.interrupted()
             self._end_utterance()  # the bridge has already called flush_audio()
         elif kind == "error":
             if fields.get("code") in FATAL_BRIDGE_ERRORS:
@@ -96,6 +115,17 @@ class ChirpSink:
         self._resampler.reset()
         self._reframer.reset()
         return dropped
+
+    # ---- end of call -----------------------------------------------------------------
+    def _say_goodbye(self) -> None:
+        """Close 1000 after everything queued (the goodbye's audio) has been written."""
+        if self.close_code is not None:
+            return
+        self._end_utterance()
+        log.info("chirp %s farewell: closing 1000", self.session_id)
+        self.farewell = True
+        self.close_code = protocol.NORMAL_CLOSE
+        self._put("close", protocol.NORMAL_CLOSE)
 
     # ---- errors ----------------------------------------------------------------------
     def client_error(self, code: str, message: str) -> None:
@@ -134,6 +164,8 @@ class ChirpSink:
                     else:
                         await self.ws.close(code=payload)
                         self._q.clear()
+                        if self.farewell and self.on_farewell is not None:
+                            self.on_farewell()
                         return
                 self._idle.set()
         except asyncio.CancelledError:

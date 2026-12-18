@@ -3,6 +3,8 @@
 import asyncio
 import json
 
+import pytest
+
 from docsdue_voice.chirp import protocol as chirp
 from docsdue_voice.chirp.sink import ChirpSink
 
@@ -104,3 +106,40 @@ async def test_recoverable_error_keeps_the_sink_open():
     await _settle(sink, writer)
     assert _texts(ws)[0]["data"]["code"] == "INVALID_AUDIO_FRAME"
     assert sink.close_code is None and ("close", 1011) not in ws.out
+
+
+async def test_farewell_exchange_closes_1000_after_the_goodbye_audio():
+    ws = FakeWs()
+    sink = ChirpSink(ws, "sid")
+    ended = []
+    sink.on_farewell = lambda: ended.append(list(ws.out))
+    writer = asyncio.create_task(sink.run())
+    await sink.event("transcript", role="user", text="No, that's all. Thanks, bye!")
+    await sink.audio(b"\1\0" * 2400)
+    await sink.event("transcript", role="agent", text="Thank you Priya, goodbye!")
+    await sink.event("turn", n=2, complete=True)
+    await sink.audio(b"\1\0" * 2400)  # a second goodbye: never sent
+    await sink.event("turn", n=3, complete=True)
+    await asyncio.wait_for(writer, 1.0)  # the writer stops after the close
+    kinds = [k if k != "t" else p["type"] for k, p in ws.out]
+    assert kinds[0] == "speech.started" and kinds[-2:] == ["speech.completed", "close"]
+    assert ws.out[-1] == ("close", chirp.NORMAL_CLOSE) and kinds.count("speech.started") == 1
+    assert sum(len(p) for k, p in ws.out if k == "b") == 4800 * 2 // 3  # the goodbye, whole
+    assert ended == [ws.out]  # Live is ended only once the close is on the wire
+    assert sink.farewell and sink.close_code == 1000
+
+
+async def test_agent_bye_alone_keeps_the_line_open():
+    ws = FakeWs()
+    sink = ChirpSink(ws, "sid")
+    sink.on_farewell = lambda: pytest.fail("closed while the client had more to say")
+    writer = asyncio.create_task(sink.run())
+    await sink.event("transcript", role="user", text="I'll send the purchase invoices on Monday")
+    await sink.audio(b"\1\0" * 2400)
+    await sink.event("transcript", role="agent", text="Okay, bye!")
+    await sink.event("turn", n=2, complete=True)
+    await sink.audio(b"\1\0" * 2400)  # the call carries on
+    await sink.event("turn", n=3, complete=True)
+    await _settle(sink, writer)
+    assert all(k != "close" for k, _ in ws.out) and not sink.farewell
+    assert [p["type"] for p in _texts(ws)].count("speech.started") == 2
