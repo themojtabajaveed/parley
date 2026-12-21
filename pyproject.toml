@@ -1,7 +1,7 @@
 [project]
 name = "docsdue-voice"
 version = "0.1.0"
-description = "Add your description here"
+description = "Voice prototype for document follow-up: it says the job back before it acts"
 readme = "README.md"
 authors = [
     { name = "Mojtaba Javeed Siddiqui", email = "192352487+themojtabajaveed@users.noreply.github.com" }
