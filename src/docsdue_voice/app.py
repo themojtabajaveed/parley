@@ -141,6 +141,10 @@ def create_app(settings: Settings, connect_fn=None, genai_client=None) -> FastAP
         app.mount("/web", StaticFiles(directory=WEB_DIR), name="web")
 
     @app.get("/")
+    async def landing():
+        return FileResponse(WEB_DIR / "landing.html")
+
+    @app.get("/app")
     async def index():
         return FileResponse(WEB_DIR / "index.html")
 
