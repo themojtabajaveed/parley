@@ -6,6 +6,8 @@ Live prototype: <https://parley-kjxm.onrender.com>. The landing page is at `/`, 
 
 Synthetic data only. Nothing is sent, and no document is filed.
 
+The code is MIT licensed ([LICENSE](LICENSE)).
+
 ## What it is
 
 A FastAPI app that relays a Gemini Live voice session to a browser, with a deterministic fallback loop (browser speech plus a text model) for when the live session is unavailable. Every fact the agent speaks about the checklist comes from a tool call, and every proposal is recorded with a hash in an audit trail.
