@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Parley: a voice prototype for document follow-up</title>
+  <meta name="description" content="Parley is a working voice prototype for accountancy teams chasing client documents. It asks what is still due, proposes a record for review, and reads it back before anything is recorded.">
+  <link rel="stylesheet" href="/web/styles.css">
+  <style>
+    .lp { background: var(--paper); }
+    .lp-top {
+      display: flex; align-items: center; justify-content: space-between; gap: var(--s3);
+      max-width: 960px; margin: 0 auto; padding: var(--s4) var(--s4) 0;
+    }
+    .lp-top .brand { display: flex; align-items: center; gap: var(--s2); }
+    .lp-top .mark { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.4; }
+    .lp-top .brand-name { font: 620 var(--t-lead)/1 var(--display); letter-spacing: -.01em; }
+    .lp-nav { font: 520 var(--t-small)/1 var(--sans); color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--line-2); padding-bottom: 2px; }
+    .lp-nav:hover { color: var(--accent); border-color: var(--accent); }
+    .lp-main { max-width: 720px; margin: 0 auto; padding: var(--s6) var(--s4) var(--s5); }
+    .lp-kicker {
+      font: 560 var(--t-meta)/1 var(--sans); letter-spacing: .14em; text-transform: uppercase;
+      color: var(--accent); margin: 0 0 var(--s3);
+    }
+    .lp-main h1 {
+      font: 620 clamp(30px, 6vw, var(--t-head))/1.18 var(--display); letter-spacing: -.02em;
+      margin: 0 0 var(--s3); text-wrap: balance;
+    }
+    .lp-lead { font: 440 var(--t-lead)/1.6 var(--sans); color: var(--ink-2); margin: 0 0 var(--s4); max-width: 38em; }
+    .lp-cta { margin: var(--s4) 0 var(--s2); }
+    .lp-cta .btn { display: inline-flex; align-items: center; gap: var(--s2); text-decoration: none; padding: 12px 20px; font: 560 var(--t-body)/1 var(--sans); border-radius: var(--r2); }
+    .lp-cta .btn-primary { background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); }
+    .lp-cta .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .lp-hint { font: 440 var(--t-small)/1.5 var(--sans); color: var(--faint); margin: 0 0 var(--s5); }
+    .lp-block { border-top: 1px solid var(--line); padding-top: var(--s4); margin-top: var(--s4); }
+    .lp-block h2 { font: 600 var(--t-title)/1.3 var(--display); letter-spacing: -.01em; margin: 0 0 var(--s3); }
+    .lp-block ol, .lp-block ul { margin: 0; padding-left: 1.25em; color: var(--ink-2); }
+    .lp-block li { margin: 0 0 var(--s2); }
+    .lp-block li:last-child { margin-bottom: 0; }
+    .lp-block p { margin: 0; color: var(--ink-2); }
+    .lp-bound { background: var(--inset); border: 1px solid var(--line); border-radius: var(--r3); padding: var(--s4); }
+    .lp-bound li strong { color: var(--ink); }
+    .lp-foot {
+      max-width: 720px; margin: 0 auto; padding: 0 var(--s4) var(--s6);
+      color: var(--faint); font: 440 var(--t-small)/1.6 var(--sans);
+    }
+    .lp-foot p { margin: 0 0 var(--s1); }
+    .lp-foot a { color: var(--muted); }
+    .lp-foot a:hover { color: var(--accent); }
+    @media (max-width: 520px) {
+      .lp-main { padding-top: var(--s5); }
+      .lp-top { padding-top: var(--s3); }
+    }
+  </style>
+</head>
+<body class="lp">
+  <header class="lp-top">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="2.5" width="13" height="19" rx="2.5" />
+        <path d="M7 8h6M7 12h4" />
+        <path class="tick" d="m12.5 16.5 2.4 2.4 5.1-5.6" />
+      </svg>
+      <span class="brand-name">Parley</span>
+    </div>
+    <a class="lp-nav" href="/app">Open the demo</a>
+  </header>
+
+  <main class="lp-main">
+    <p class="lp-kicker">Working voice prototype</p>
+    <h1>A voice prototype for document follow-up.</h1>
+    <p class="lp-lead">For accountancy teams following up on client documents. Parley asks what is still due, proposes a record, and reads it back.</p>
+
+    <p class="lp-cta"><a class="btn btn-primary" href="/app">Open the synthetic demo</a></p>
+    <p class="lp-hint">Choose a synthetic client and start the sample call.</p>
+
+    <section class="lp-block">
+      <h2>What happens in a call</h2>
+      <ol>
+        <li>Choose a synthetic client and start the sample call.</li>
+        <li>Parley asks what is still due, then proposes a record for review.</li>
+        <li>Parley reads the record back. A clear yes only counts after that read-back has played.</li>
+      </ol>
+    </section>
+
+    <section class="lp-block lp-bound">
+      <h2>What it does not do</h2>
+      <ul>
+        <li><strong>It does not file documents or send anything.</strong> Nothing leaves the demo.</li>
+        <li><strong>It does not use real client data.</strong> Every client, document and date in the demo is invented.</li>
+        <li><strong>It has not passed independent testing.</strong> Every external test round so far has found failures, and the latest fix has not been re-tested.</li>
+      </ul>
+    </section>
+
+    <section class="lp-block">
+      <h2>Who it is for</h2>
+      <p>Accountants who chase client documents by phone and then need a record of what was promised, and when. Parley keeps the record honest: the agent speaks the proposal, and the person on the other end confirms it.</p>
+    </section>
+  </main>
+
+  <footer class="lp-foot">
+    <p>Synthetic demo data. Nothing is sent.</p>
+    <p>Built by Mojtaba Javeed Siddiqui, AI Automation Engineer, with AI coding assistance. <a href="https://github.com/themojtabajaveed/parley">Source on GitHub</a>.</p>
+  </footer>
+</body>
+</html>
