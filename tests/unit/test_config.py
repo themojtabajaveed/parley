@@ -102,3 +102,8 @@ def test_chirp_password_is_secret_and_username_has_no_colon():
 def test_chirp_limits_and_defaults_are_validated(bad):
     with pytest.raises(ValidationError):
         Settings(gemini_api_key=PLACEHOLDER_KEY, _env_file=None, **bad)
+
+
+def test_voice_backend_defaults_to_auto_so_a_visitor_gets_live_first():
+    s = Settings(gemini_api_key=PLACEHOLDER_KEY, _env_file=None)
+    assert s.voice_backend == "auto"  # live first, turn-based only as the degradation

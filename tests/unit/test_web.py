@@ -51,3 +51,29 @@ def test_websocket_scheme_follows_the_page():
     assert 'location.protocol === "https:" ? "wss" : "ws"' in APP
     assert "new WebSocket(`${wsScheme}://${location.host}/ws/live`)" in APP
     assert not re.search(r"wss?://(?!\$\{location\.host\})", APP), "hard-coded WebSocket origin"
+
+
+def test_live_is_the_default_and_the_turn_based_loop_is_the_degradation():
+    # The client tries Live unless the server pins the fallback, and it degrades instead of dying.
+    assert 'if (cfg.voice_backend === "fallback") return initFallback();' in APP
+    assert "function degradeToFallback(" in APP
+    assert APP.count("degradeToFallback(") >= 3  # defined, used by init, start and ws.onclose
+    assert "function canDoLive(" in APP  # no microphone, no AudioContext: degrade before asking
+    assert "navigator.mediaDevices?.getUserMedia" in APP
+
+
+def test_a_failed_live_start_does_not_leave_the_page_dead():
+    # start and an early close both hand over to the turn-based loop rather than a bare error state
+    assert 'startLive().catch((err) => degradeToFallback(err.message))' in APP
+    assert 'if (!live.sessionId) return degradeToFallback(' in APP
+    assert 'id="backend-note"' in HTML  # and it says so, once, in the status row
+
+
+def test_the_auto_label_does_not_overclaim():
+    assert "Gemini Live · native audio, with a turn-based fallback" in APP
+
+
+def test_a_slow_live_session_degrades_instead_of_hanging():
+    assert "LIVE_READY_TIMEOUT_MS = 8000" in APP
+    assert "the live session did not start in time" in APP
+    assert "live.readyTimer = setTimeout(" in APP
