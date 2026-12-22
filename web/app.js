@@ -7,6 +7,7 @@ import { initFallback } from "./fallback.js";
 const TAG_AUDIO_IN = 0x01;
 const TAG_AUDIO_OUT = 0x11;
 const VOICED_RMS = 500; // same threshold as the relay default (VOICED_RMS)
+const LIVE_READY_TIMEOUT_MS = 8000; // a slow or blocked connection degrades rather than hangs
 
 const live = {
   ws: null, micCtx: null, playCtx: null, mic: null, player: null, stream: null,
@@ -25,6 +26,7 @@ function onLiveEvent(ev) {
   switch (ev.t) {
     case "ready":
       live.sessionId = ev.session_id;
+      if (live.readyTimer) { clearTimeout(live.readyTimer); live.readyTimer = null; }
       timeline("session", ev.session_id);
       refreshState(live.sessionId);
       break;
@@ -67,6 +69,9 @@ async function startLive() {
   ws.binaryType = "arraybuffer";
   live.ws = ws;
   ws.onopen = () => ws.send(JSON.stringify({ t: "start", client_id: clientId, period }));
+  live.readyTimer = setTimeout(() => {
+    if (!live.sessionId) degradeToFallback("the live session did not start in time");
+  }, LIVE_READY_TIMEOUT_MS);
   ws.onmessage = (e) => {
     if (typeof e.data === "string") return onLiveEvent(JSON.parse(e.data));
     const bytes = new Uint8Array(e.data);
@@ -75,7 +80,11 @@ async function startLive() {
       live.player.port.postMessage({ type: "pcm", buf: pcm }, [pcm]);
     }
   };
-  ws.onclose = (e) => { setStatus(`closed (${e.code})`); stopLive(false); };
+  ws.onclose = (e) => {
+    if (!live.sessionId) return degradeToFallback(`the live session could not connect (${e.code})`);
+    setStatus(`closed (${e.code})`);
+    stopLive(false);
+  };
 
   live.mic.port.onmessage = (e) => {
     const { buf, rms } = e.data;
@@ -93,6 +102,7 @@ async function startLive() {
 }
 
 function stopLive(sendStop = true) {
+  if (live.readyTimer) { clearTimeout(live.readyTimer); live.readyTimer = null; }
   if (sendStop && live.ws?.readyState === WebSocket.OPEN) live.ws.send(JSON.stringify({ t: "stop" }));
   live.stream?.getTracks().forEach((t) => t.stop());
   live.micCtx?.close();
@@ -104,19 +114,43 @@ function stopLive(sendStop = true) {
   setStatus("idle");
 }
 
+// Say plainly which pipeline is live, so a screenshot cannot mislead.
+const LABELS = {
+  auto: "Gemini Live · native audio, with a turn-based fallback",
+  live: "Gemini Live · native audio",
+  fallback: "Turn-based · browser speech + Gemini",
+};
+
+// Live needs a microphone, an AudioContext and AudioWorklet. A browser without them
+// (or a visitor who declines the microphone) must still get a working demo.
+function canDoLive() {
+  return Boolean(navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode);
+}
+
+// The turn-based loop is the graceful degradation: same tools, same audit trail, typed turns.
+function degradeToFallback(reason) {
+  stopLive(false);
+  document.body.dataset.backend = "fallback";
+  $("backend").textContent = LABELS.fallback;
+  for (const el of document.querySelectorAll("[data-mode=live]")) el.hidden = true;
+  for (const el of document.querySelectorAll("[data-mode=fallback]")) el.hidden = false;
+  const note = $("backend-note");
+  if (note) note.textContent = reason ? `Live audio unavailable: ${reason}. Typed turns still work.` : "";
+  return initFallback();
+}
+
 async function init() {
   await fillClients();
   const cfg = await (await fetch("/api/config")).json();
-  // Say plainly which pipeline is live, so a screenshot cannot mislead.
-  const LABELS = { live: "Gemini Live · native audio", fallback: "Turn-based · browser speech + Gemini" };
   $("backend").textContent = LABELS[cfg.voice_backend] ?? `backend: ${cfg.voice_backend}`;
   document.body.dataset.backend = cfg.voice_backend;
   if (cfg.voice_backend === "fallback") return initFallback();
+  if (!canDoLive()) return degradeToFallback("this browser has no microphone or audio support");
   for (const el of document.querySelectorAll("[data-mode=live]")) el.hidden = false;
   const empty = document.querySelector(".transcript-empty");  // Live has no typed input
   if (empty) empty.textContent = "The conversation shows here as the client and the agent speak.";
   for (const el of document.querySelectorAll("[data-mode=fallback]")) el.hidden = true;
-  $("start").onclick = () => startLive().catch((err) => { setStatus(`error: ${err.message}`); stopLive(false); });
+  $("start").onclick = () => startLive().catch((err) => degradeToFallback(err.message));
   $("stop").onclick = () => stopLive(true);
 }
 
