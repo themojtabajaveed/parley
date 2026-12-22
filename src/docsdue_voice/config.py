@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     read_escalation_model: str = "gemini-3.8-flash"
     brain_model: str = "gemini-3.8-flash"  # fallback loop (PLAN Appendix B)
     tts_model: str = "gemini-3.8-flash-tts"
-    voice_backend: Literal["live", "fallback"] = "fallback"
+    voice_backend: Literal["auto", "live", "fallback"] = "auto"
 
     voice_name: str = "Kore"
     vad_silence_ms: int = 500
