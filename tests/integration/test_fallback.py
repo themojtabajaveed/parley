@@ -105,7 +105,8 @@ def item(app, item_id):
 
 def test_config_and_session_start(make):
     c, sid, _, _ = make([])
-    assert c.get("/api/config").json()["voice_backend"] == "fallback"
+    # live first; the turn-based loop is the degradation
+    assert c.get("/api/config").json()["voice_backend"] == "auto"
     assert len(sid) == 12
     bad = c.post("/api/fallback/sessions", json={"client_id": "nobody", "period": "2026-11"})
     assert bad.status_code == 404
