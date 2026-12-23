@@ -300,3 +300,35 @@ async def test_the_same_proposal_returns_with_reworded_words_and_keeps_the_yes(
     done = await router.dispatch("confirm_action", {"action_id": first["action_id"]}, "c3")
     assert done["status"] == "executed"
     assert backend.get_item(BANK)["status"] == "promised_pending"
+
+
+async def test_repeats_past_the_limit_force_one_closed_question(router, guard, clock):
+    args = {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today",
+    }  # fmt: skip
+    first = await router.dispatch("propose_action", args, "c1")
+    second = await router.dispatch("propose_action", args, "c2")
+    third = await router.dispatch("propose_action", args, "c3")
+    assert "already open" in second["instruction"] and second["repeat_streak"] == 1
+    assert "Do not read the proposal back again" in third["instruction"]
+    assert third["repeat_streak"] == 2 and third["action_id"] == first["action_id"]
+    assert router.metrics.proposal_repeats == 2 and router.metrics.proposal_repeat_max == 2
+
+
+async def test_the_repeat_streak_starts_again_after_a_new_proposal(router, guard, clock):
+    args = {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today",
+    }  # fmt: skip
+    first = await router.dispatch("propose_action", args, "c1")
+    await router.dispatch("propose_action", args, "c2")
+    await router.dispatch(
+        "cancel_action", {"action_id": first["action_id"], "reason": "test"}, "c3"
+    )
+    fresh = await router.dispatch("propose_action", args, "c4")
+    again = await router.dispatch("propose_action", args, "c5")
+    assert fresh["action_id"] != first["action_id"]
+    assert again["repeat_streak"] == 1  # the streak did not carry over
