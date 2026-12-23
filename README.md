@@ -27,7 +27,7 @@ Then open <http://127.0.0.1:8765/>. `GEMINI_API_KEY` is required by the settings
 
 ## Tests
 
-On 21 December 2026, on the `deploy-prep` branch, with Python 3.12 and dependencies installed from `pyproject.toml`: **343 passed, 3 skipped**, and `ruff check .` clean. The 3 skipped tests need recorded audio fixtures. Every test runs offline, with fake Gemini sessions.
+On 23 December 2026, on `main`, with Python 3.12 and dependencies installed from `pyproject.toml`: **348 passed, 3 skipped**, and `ruff check .` clean. The 3 skipped tests need recorded audio fixtures. Every test runs offline, with fake Gemini sessions. CI runs `make test` and `ruff check .` on every push and pull request.
 
 ## CHIRP endpoint for Cekura
 
