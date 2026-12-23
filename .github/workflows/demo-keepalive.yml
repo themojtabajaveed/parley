@@ -16,30 +16,58 @@ permissions: {}
 jobs:
   keepalive:
     runs-on: ubuntu-slim
-    timeout-minutes: 2
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: Ping DocsDue in the UK window
         if: github.event.schedule == '*/5 8-16 * * *' || github.event.schedule == '0-40/5 17 * * *'
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           local_time="$(TZ=Europe/London date +%H%M)"
-          if [[ "$local_time" < "0800" || "$local_time" >= "1745" ]]; then
+          if (( 10#$local_time < 800 || 10#$local_time >= 1745 )); then
             echo "Skipping DocsDue: outside the configured ping window."
             exit 0
           fi
-          status="$(curl --fail --location --silent --show-error --connect-timeout 10 --max-time 60 --output /dev/null --write-out '%{http_code}' https://docsdue.uk/)"
-          echo "DocsDue returned HTTP ${status}."
+          # A sleeping free instance answers 502/503 while it boots, and can take close to a
+          # minute to wake. Keep pinging for a few minutes and only fail if it never comes up.
+          attempts=6
+          for attempt in $(seq 1 "$attempts"); do
+            status="$(curl --location --silent --show-error --connect-timeout 10 --max-time 30 \
+              --output /dev/null --write-out '%{http_code}' https://docsdue.uk/ || echo 000)"
+            echo "DocsDue attempt ${attempt}/${attempts} returned HTTP ${status}."
+            if [ "${status}" -ge 200 ] && [ "${status}" -lt 400 ]; then
+              echo "DocsDue is awake."
+              exit 0
+            fi
+            if [ "${attempt}" -lt "${attempts}" ]; then
+              sleep 25
+            fi
+          done
+          echo "DocsDue did not come up after ${attempts} attempts over about 4 minutes." >&2
+          exit 1
       - name: Ping Parley in the IST window
         if: github.event.schedule == '2-57/5 9-19 * * *' || github.event.schedule == '2-42/5 20 * * *'
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           local_time="$(TZ=Asia/Kolkata date +%H%M)"
-          if [[ "$local_time" < "0900" || "$local_time" >= "2045" ]]; then
+          if (( 10#$local_time < 900 || 10#$local_time >= 2045 )); then
             echo "Skipping Parley: outside the configured ping window."
             exit 0
           fi
-          status="$(curl --fail --location --silent --show-error --connect-timeout 10 --max-time 60 --output /dev/null --write-out '%{http_code}' https://parley-kjxm.onrender.com/)"
-          echo "Parley returned HTTP ${status}."
+          attempts=6
+          for attempt in $(seq 1 "$attempts"); do
+            status="$(curl --location --silent --show-error --connect-timeout 10 --max-time 30 \
+              --output /dev/null --write-out '%{http_code}' https://parley-kjxm.onrender.com/ || echo 000)"
+            echo "Parley attempt ${attempt}/${attempts} returned HTTP ${status}."
+            if [ "${status}" -ge 200 ] && [ "${status}" -lt 400 ]; then
+              echo "Parley is awake."
+              exit 0
+            fi
+            if [ "${attempt}" -lt "${attempts}" ]; then
+              sleep 25
+            fi
+          done
+          echo "Parley did not come up after ${attempts} attempts over about 4 minutes." >&2
+          exit 1
