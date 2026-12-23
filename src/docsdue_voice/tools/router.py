@@ -19,6 +19,7 @@ from docsdue_voice.backends.sandbox import item_id_for
 from docsdue_voice.ledger.guard import ReadbackGuard
 from docsdue_voice.ledger.models import Action
 from docsdue_voice.ledger.service import (
+    ASK_FOR_YES_INSTRUCTION,
     EXECUTED_INSTRUCTION,
     READBACK_INSTRUCTION,
     Ledger,
@@ -145,6 +146,13 @@ class ToolRouter:
             {**h, "item_id": item_key(h["item_id"])} for h in self.ledger.head(self.ctx.session_id)
         ]
 
+    def _open_proposal(self) -> dict:
+        """The proposal still waiting for a yes, so a refused call can name what to settle."""
+        for a in self.ledger.list(self.ctx.session_id):
+            if a.status == "PROPOSED":
+                return {"open_proposal": {"action_id": a.id, "readback": a.readback}}
+        return {}
+
     async def _emit_action(self, a: Action | None, row: dict | None) -> None:
         if a is None or row is None:
             return
@@ -187,14 +195,33 @@ class ToolRouter:
                 promised_for=promised_for, client_said=args.client_said,
             )  # fmt: skip
         except LedgerError as e:
-            return {"status": "error", "reason": str(e), "ledger_head": self._head()}
+            return {
+                "status": "error",
+                "reason": str(e),
+                "ledger_head": self._head(),
+                **self._open_proposal(),
+            }
         for old, old_row in superseded:
             await self._emit_action(old, old_row)
-        await self._emit_action(a, row)
-        # The client renders the pending card on this event; its emit time is the
-        # "card shown" time the guard uses (PLAN A7).
-        self.guard.mark_card_shown(a.id)
-        return {"action_id": a.id, "readback": a.readback, "instruction": READBACK_INSTRUCTION}
+        if row is not None:
+            await self._emit_action(a, row)
+            # The client renders the pending card on this event; its emit time is the
+            # "card shown" time the guard uses (PLAN A7).
+            self.guard.mark_card_shown(a.id)
+        if row is None:
+            # The proposal is already open: do not read it back again, just ask for the
+            # yes. The repeat is counted so a looping model leaves a trace.
+            self.metrics.proposal_repeats += 1
+            return {
+                "action_id": a.id,
+                "instruction": ASK_FOR_YES_INSTRUCTION,
+                "already_open": True,
+            }
+        return {
+            "action_id": a.id,
+            "readback": a.readback,
+            "instruction": READBACK_INSTRUCTION,
+        }
 
     async def _confirm(self, args: ActionArgs) -> dict:
         result, a, row = await self.ledger.confirm(

@@ -23,6 +23,7 @@ class SessionMetrics:
     readback_overlap: list[float] = field(default_factory=list)
     tokens_by_modality: Counter = field(default_factory=Counter)
     tool_cancellations: int = 0
+    proposal_repeats: int = 0
 
     def record_turn(self, latency_ms: float | None) -> None:
         self.turns += 1
@@ -49,6 +50,7 @@ class SessionMetrics:
             "voice_to_voice_ms": _summary(self.voice_to_voice_ms),
             "interruptions": self.interruptions,
             "tool_cancellations": self.tool_cancellations,
+            "proposal_repeats": self.proposal_repeats,
             "tool_ms": {k: _summary(v) for k, v in self.tool_ms.items()},
             "actions_by_status": dict(self.actions_by_status),
             "readback_overlap": _summary(self.readback_overlap),

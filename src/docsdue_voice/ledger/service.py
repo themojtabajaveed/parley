@@ -42,6 +42,12 @@ _BARE_WEEKDAY = re.compile(
     r"(?:is )?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)", re.IGNORECASE
 )
 
+# Returned when the same proposal is repeated: the readback has already been said.
+ASK_FOR_YES_INSTRUCTION = (
+    "This proposal is already open and the readback has been said. Do not say it again. "
+    "Ask the client once, in a few words, whether it is right, then wait for their answer."
+)
+
 READBACK_INSTRUCTION = (
     "Say this readback sentence to the client now, exactly as written; it already asks "
     "whether it is right. Say nothing else from this result: no ids, field names or "
@@ -213,7 +219,34 @@ class Ledger:
         with self._lock:
             superseded = []
             for open_a in self.list(session_id):
+                if (
+                    open_a.status == "PROPOSED"
+                    and open_a.item_id == item_id
+                    and open_a.kind == kind
+                    and open_a.promised_for == promised_for
+                ):
+                    # The same proposal again: keep the open one. A new action would
+                    # restart the confirm window and throw away a yes that arrived just
+                    # before the model repeated itself. Matched on item, kind and date
+                    # only, so reworded client_said does not fork the proposal.
+                    if self.clock() - open_a.proposed_at > self.ttl_s:
+                        # Never hand back a proposal that would fail at confirm.
+                        row = self._transition(
+                            open_a, "EXPIRED", "system", "expired", reason="ttl"
+                        )
+                        superseded.append((open_a, row))
+                        continue
+                    return open_a, None, []
                 if open_a.status == "PROPOSED":
+                    if open_a.item_id != item_id:
+                        # A live call showed the model proposing the next item while the
+                        # client's yes to the open one was still unanswered: the open
+                        # proposal was cancelled, the yes was lost, and the call looped
+                        # until it timed out. Confirm or cancel first.
+                        raise LedgerError(
+                            "an open proposal must be confirmed or cancelled before "
+                            "proposing another item"
+                        )
                     row = self._transition(
                         open_a, "CANCELLED", actor, "superseded", reason="superseded"
                     )

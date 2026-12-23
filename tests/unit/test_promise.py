@@ -220,3 +220,83 @@ async def test_monday_readback_uses_checklist_plural_and_normalizes_date_fragmen
         "Just to confirm: you'll send the purchase invoices on Monday, so by Monday 21 December. "
         "Is that right?"
     )
+
+
+async def test_a_second_item_is_refused_and_names_the_open_proposal(router, backend):
+    first = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today"}, "c1")  # fmt: skip
+    second = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "purchase_invoices",
+        "summary": "promised Monday", "promised_for": "2026-12-21",
+        "client_said": "Monday"}, "c2")  # fmt: skip
+    assert second["status"] == "error"
+    assert "confirmed or cancelled" in second["reason"]
+    assert second["open_proposal"]["action_id"] == first["action_id"]
+    assert backend.get_item("rehan-traders:2026-11:purchase_invoices")["status"] == "missing"
+
+
+async def test_repeating_the_same_proposal_keeps_one_open_action(router, guard, clock, backend):
+    # A model that repeats itself must not restart the confirm window, or a yes that
+    # arrived between the two proposals is thrown away.
+    first = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today"}, "c1")  # fmt: skip
+    clock.advance(1)
+    guard.observe("agent", first["readback"])
+    clock.advance(1)
+    guard.observe("user", "haan, sahi hai")
+    again = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today"}, "c2")  # fmt: skip
+    assert again["action_id"] == first["action_id"] and again.get("already_open") is True
+    done = await router.dispatch("confirm_action", {"action_id": first["action_id"]}, "c3")
+    assert done["status"] == "executed"
+    assert backend.get_item(BANK)["status"] == "promised_pending"
+
+
+async def test_refused_second_item_then_confirming_the_first_still_executes(
+    router, guard, clock, backend
+):
+    first = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today"}, "c1")  # fmt: skip
+    clock.advance(1)
+    guard.observe("agent", first["readback"])
+    clock.advance(1)
+    guard.observe("user", "haan, sahi hai")
+    refused = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "purchase_invoices",
+        "summary": "promised Monday", "promised_for": "2026-12-21",
+        "client_said": "Monday"}, "c2")  # fmt: skip
+    assert refused["status"] == "error"
+    done = await router.dispatch("confirm_action", {"action_id": first["action_id"]}, "c3")
+    assert done["status"] == "executed"
+    assert backend.get_item(BANK)["status"] == "promised_pending"
+
+
+async def test_the_same_proposal_returns_with_reworded_words_and_keeps_the_yes(
+    router, guard, clock, backend
+):
+    first = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "promised today", "promised_for": "2026-12-18",
+        "client_said": "today"}, "c1")  # fmt: skip
+    clock.advance(1)
+    guard.observe("agent", first["readback"])
+    clock.advance(1)
+    guard.observe("user", "haan, sahi hai")
+    again = await router.dispatch("propose_action", {
+        "kind": "record_promise", "item_id": "bank_statement_business",
+        "summary": "she said today again", "promised_for": "2026-12-18",
+        "client_said": "Today, she said"}, "c2")  # fmt: skip
+    assert again["action_id"] == first["action_id"] and again["already_open"] is True
+    assert "readback" not in again  # already said, so it is not handed back to be repeated
+    assert "already open" in again["instruction"]
+    done = await router.dispatch("confirm_action", {"action_id": first["action_id"]}, "c3")
+    assert done["status"] == "executed"
+    assert backend.get_item(BANK)["status"] == "promised_pending"

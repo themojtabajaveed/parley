@@ -1,4 +1,7 @@
+import pytest
+
 from docsdue_voice.backends.base import ACCOUNTANT_ONLY
+from docsdue_voice.ledger.service import LedgerError
 from tests.conftest import BANK
 
 PURCHASE = "rehan-traders:2026-11:purchase_invoices"
@@ -52,9 +55,33 @@ async def test_cancel_then_confirm_rejected(ledger, guard, clock, backend):
     assert res["status"] == "rejected" and backend.get_item(NOTES)["status"] == "missing"
 
 
-def test_new_proposal_supersedes_open_one(ledger):
+def test_a_second_item_cannot_replace_an_open_proposal(ledger):
+    # The live call on 18 December proposed the next item before the client's yes to the
+    # open one was recorded. Superseding it threw that yes away and the call looped.
     a, _ = _propose(ledger, BANK)
-    b, superseded = _propose(ledger, PURCHASE)
+    with pytest.raises(LedgerError, match="confirmed or cancelled"):
+        _propose(ledger, PURCHASE)
+    assert ledger.get(a.id).status == "PROPOSED"
+
+
+def test_repeating_the_same_proposal_keeps_the_open_one(ledger):
+    # A model that repeats itself must not restart the confirm window.
+    a, _ = _propose(ledger, BANK)
+    b, superseded = _propose(ledger, BANK)
+    assert b.id == a.id and superseded == []
+    assert ledger.get(a.id).status == "PROPOSED"
+
+
+def test_reproposing_the_same_item_with_a_new_date_replaces_the_open_one(ledger):
+    # A corrected date changes what the client hears, so it is a new proposal.
+    a, _, _ = ledger.propose(
+        "s1", "record_promise", BANK, "Business bank statement", "promised",
+        "voice", promised_for="2026-12-18", client_said="today",
+    )  # fmt: skip
+    b, _, superseded = ledger.propose(
+        "s1", "record_promise", BANK, "Business bank statement", "promised",
+        "voice", promised_for="2026-12-21", client_said="Monday",
+    )  # fmt: skip
     assert [s.id for s, _ in superseded] == [a.id]
     assert ledger.get(a.id).status == "CANCELLED" and ledger.get(a.id).reason == "superseded"
     assert ledger.get(b.id).status == "PROPOSED"
@@ -92,9 +119,13 @@ def test_voice_cannot_set_accountant_statuses(backend):
 
 async def test_ledger_head_and_actor_and_session_isolation(ledger, guard, clock):
     ids = []
+    open_id = None
     for item in (BANK, PURCHASE, NOTES, BANK):
+        if open_id is not None:  # an open proposal must be settled before the next item
+            ledger.cancel("s1", open_id, "test", "voice")
         a, _ = _propose(ledger, item)
         ids.append(a.id)
+        open_id = a.id
     head = ledger.head("s1")
     assert len(head) == 3 and head[-1]["id"] == ids[-1]
     assert all(a.actor == "voice" for a in ledger.list("s1"))

@@ -77,3 +77,21 @@ def test_a_slow_live_session_degrades_instead_of_hanging():
     assert "LIVE_READY_TIMEOUT_MS = 8000" in APP
     assert "the live session did not start in time" in APP
     assert "live.readyTimer = setTimeout(" in APP
+
+
+def test_every_action_kind_has_its_own_executed_line():
+    # The default EXECUTED line used to say "Marked received", so any kind without its own
+    # line would announce a receipt it cannot back. Every kind now carries its own line.
+    from docsdue_voice.tools.declarations import KINDS
+
+    ui = (WEB / "ui.js").read_text("utf-8")
+    block = re.search(r"const EXECUTED_HINT = \{(.*?)\n\};", ui, re.S)
+    assert block, "EXECUTED_HINT block not found"
+    hints = dict(re.findall(r'(\w+): "((?:[^"\\]|\\.)*)"', block.group(1)))
+    assert set(hints) == set(KINDS), f"missing or stray kinds: {set(KINDS) ^ set(hints)}"
+    assert "received" not in hints["record_promise"].lower()
+    assert "received" in hints["record_receipt"].lower()
+    default = re.search(r'EXECUTED: \["Recorded", "((?:[^"\\]|\\.)*)"\]', ui)
+    assert default and "received" not in default.group(1).lower(), (
+        "the default outcome line must not claim a receipt"
+    )

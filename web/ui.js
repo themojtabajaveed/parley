@@ -207,13 +207,16 @@ export async function refreshState(sessionId) {
 // ---- confirm bar ----------------------------------------------------------------------
 let barTimer = null;
 const OUTCOME = {
-  EXECUTED: ["Recorded", "Marked received, pending the accountant's review. Say \"undo\" to reverse it."],
+  EXECUTED: ["Recorded", "Recorded, pending the accountant's review. Say \"undo\" to reverse it."],
   CANCELLED: ["Cancelled", "Nothing was recorded."],
   EXPIRED: ["Expired", "No yes in time, so nothing was recorded."],
   UNDONE: ["Undone", "The item is back to where it was."],
 };
 
+// One line per kind, so the default can stay neutral: an unknown kind must never
+// announce a receipt it cannot back.
 const EXECUTED_HINT = {
+  record_receipt: "Marked received, pending the accountant's review. Say \"undo\" to reverse it.",
   record_promise: "Noted as a promise. Nothing has arrived yet. Say \"undo\" to reverse it.",
   record_client_no_update: "Noted that there is no update yet. It is still outstanding. Say \"undo\" to reverse it.",
   record_client_says_none: "Noted as not applying this period, pending the accountant's review. Say \"undo\" to reverse it.",
