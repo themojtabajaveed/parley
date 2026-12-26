@@ -42,6 +42,14 @@ _BARE_WEEKDAY = re.compile(
     r"(?:is )?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)", re.IGNORECASE
 )
 
+# Returned when the same proposal has been repeated past the limit: the model is not
+# reading the softer instruction, so the next turn is one closed question and nothing else.
+CLOSED_QUESTION_INSTRUCTION = (
+    "Do not read the proposal back again. Ask one closed question that the client can answer "
+    "yes or no, in a few words, then wait. If the answer is not a clear yes, cancel the "
+    "proposal and tell the client the accountant will follow up."
+)
+
 # Returned when the same proposal is repeated: the readback has already been said.
 ASK_FOR_YES_INSTRUCTION = (
     "This proposal is already open and the readback has been said. Do not say it again. "

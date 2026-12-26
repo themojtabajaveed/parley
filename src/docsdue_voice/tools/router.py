@@ -20,6 +20,7 @@ from docsdue_voice.ledger.guard import ReadbackGuard
 from docsdue_voice.ledger.models import Action
 from docsdue_voice.ledger.service import (
     ASK_FOR_YES_INSTRUCTION,
+    CLOSED_QUESTION_INSTRUCTION,
     EXECUTED_INSTRUCTION,
     READBACK_INSTRUCTION,
     Ledger,
@@ -67,6 +68,11 @@ class ProposeArgs(_Args):
         return self
 
 
+# How many times the same proposal may come back before the model is forced to ask one
+# closed question instead of reading it back again.
+REPEAT_LIMIT = 2
+
+
 class ActionArgs(_Args):
     action_id: str = Field(min_length=1, max_length=64)
 
@@ -103,6 +109,8 @@ class ToolRouter:
         self.emit = emit or _no_emit
         self.timer = timer
         self.today = today
+        # Consecutive repeats of the same proposal in this session, by item_id.
+        self._proposal_streak: dict[str, int] = {}
         self._handlers = {
             "get_checklist": (NoArgs, self._get_checklist),
             "propose_action": (ProposeArgs, self._propose),
@@ -209,14 +217,23 @@ class ToolRouter:
             # "card shown" time the guard uses (PLAN A7).
             self.guard.mark_card_shown(a.id)
         if row is None:
-            # The proposal is already open: do not read it back again, just ask for the
-            # yes. The repeat is counted so a looping model leaves a trace.
+            # The proposal is already open: do not read it back again. The repeat is
+            # counted per item and in the session metrics, and past the limit the model is
+            # told to ask one closed question instead, so a loop leaves a trace and a way out.
+            streak = self._proposal_streak.get(full, 0) + 1
+            self._proposal_streak[full] = streak
             self.metrics.proposal_repeats += 1
+            self.metrics.proposal_repeat_max = max(self.metrics.proposal_repeat_max, streak)
+            instruction = (
+                CLOSED_QUESTION_INSTRUCTION if streak >= REPEAT_LIMIT else ASK_FOR_YES_INSTRUCTION
+            )
             return {
                 "action_id": a.id,
-                "instruction": ASK_FOR_YES_INSTRUCTION,
+                "instruction": instruction,
                 "already_open": True,
+                "repeat_streak": streak,
             }
+        self._proposal_streak.pop(full, 0)
         return {
             "action_id": a.id,
             "readback": a.readback,
