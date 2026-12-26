@@ -113,14 +113,19 @@ def test_config_and_session_start(make):
     assert c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": ""}).status_code == 422
 
 
+def tool_ends(events: list[dict]) -> list[dict]:
+    """Tool results the model asked for. The server's checklist prefetch carries a source."""
+    return [e for e in events if e["t"] == "tool" and e["phase"] == "end" and not e.get("source")]
+
+
 def test_full_round_trip_needs_spoken_readback_and_a_later_yes(make):
     # Turn 1: the model proposes AND tries to confirm in the same turn. The guard refuses.
     c, sid, models, app = make([PROPOSE_BANK, confirm_last, READBACK, confirm_last,
                                 model_says(text("Ho gaya."))])  # fmt: skip
     r1 = turn(c, sid, "Deccan bank ka November statement de diya, record kar do.")
-    tool_ends = [e for e in r1["events"] if e["t"] == "tool" and e["phase"] == "end"]
-    assert [e["name"] for e in tool_ends] == ["propose_action", "confirm_action"]
-    assert tool_ends[1]["result"]["status"] == "needs_confirmation"
+    ends = tool_ends(r1["events"])
+    assert [e["name"] for e in ends] == ["propose_action", "confirm_action"]
+    assert ends[1]["result"]["status"] == "needs_confirmation"
     assert item(app, BANK) == "missing"
     assert models.calls[0]["config"].tools[0].function_declarations[0].behavior is None
     assert "turn-based voice call" in models.calls[0]["config"].system_instruction
@@ -138,7 +143,7 @@ def test_yes_without_spoken_readback_or_card_age_is_refused(make):
     c, sid, _, app = make([PROPOSE_BANK, READBACK, confirm_last, model_says(text("Confirm?"))])
     turn(c, sid, "Statement record karo.")
     r = turn(c, sid, "haan")  # milliseconds later: card not up 500 ms, nothing spoken yet
-    end = next(e for e in r["events"] if e["t"] == "tool" and e["phase"] == "end")
+    end = tool_ends(r["events"])[0]
     assert end["result"]["status"] == "needs_confirmation" and item(app, BANK) == "missing"
 
 
@@ -151,7 +156,7 @@ def test_correction_cancels_and_a_confirm_on_nahi_is_refused(make):
     r1 = turn(c, sid, "Credit notes is mahine nahi hain.")
     spoken(c, sid, r1["utterance_id"])
     r2 = turn(c, sid, "Haan... nahi ruko, ek hai, kal bhejunga.")
-    ends = [e for e in r2["events"] if e["t"] == "tool" and e["phase"] == "end"]
+    ends = tool_ends(r2["events"])
     assert ends[0]["result"]["status"] == "needs_confirmation"  # negation wins
     assert ends[1]["result"]["status"] == "cancelled"
     assert item(app, NOTES) == "missing"
@@ -198,13 +203,44 @@ def test_photo_reading_is_data_and_its_words_never_confirm(make):
     r = c.post(f"/api/fallback/sessions/{sid}/photo", content=b"\xff\xd8fakejpeg",
                headers={"content-type": "image/jpeg"})  # fmt: skip
     assert r.status_code == 200 and r.json()["reading"]["issuer"].endswith("(SYN)")
-    end = [e for e in r.json()["events"] if e["t"] == "tool" and e["phase"] == "end"][1]
+    end = tool_ends(r.json()["events"])[1]
     assert end["result"]["status"] == "needs_confirmation" and item(app, BANK) == "missing"
     first_turn = models.calls[1]["contents"][0].parts[0].text
     assert first_turn.startswith("[Photo reading] ")
     bad = c.post(f"/api/fallback/sessions/{sid}/photo", content=b"x",
                  headers={"content-type": "text/plain"})  # fmt: skip
     assert bad.status_code == 502 and bad.json()["error"] == "unsupported_type"
+
+
+def test_the_checklist_is_prefetched_before_the_model_and_refreshed_after_a_confirm(make):
+    """The server reads get_checklist itself, so a checklist question is one round, not two."""
+    c, sid, models, _ = make([model_says(text("Purchase invoices abhi baki hain."))])
+    r = turn(c, sid, "Kya baki hai?")
+    # the first model call already carries the checklist, with no tool round before it
+    instruction = models.calls[0]["config"].system_instruction
+    assert "item_id purchase_invoices" in instruction
+    assert "status missing" in instruction
+    assert "server has already called get_checklist" in instruction
+    # the read is in the turn record, marked as the server's, and the answer stands on it
+    prefetch = [
+        e
+        for e in r["events"]
+        if e["t"] == "tool"
+        and e["phase"] == "end"
+        and e["name"] == "get_checklist"
+        and e.get("source") == "prefetch"
+    ]
+    assert len(prefetch) == 1 and prefetch[0]["result"]["items"]
+    assert r["reply"] == "Purchase invoices abhi baki hain."
+
+    # a confirm inside a turn changes a status: the reply round must not read a stale list
+    c2, sid2, models2, _ = make(
+        [PROPOSE_BANK, READBACK, confirm_last, model_says(text("Bank statement mil gaya."))]
+    )
+    r1 = turn(c2, sid2, "Statement de diya, record karo.")
+    spoken(c2, sid2, r1["utterance_id"])
+    turn(c2, sid2, "haan, kar do")
+    assert "status received_pending_review" in models2.calls[-1]["config"].system_instruction
 
 
 def test_tts_returns_wav_and_wraps_raw_pcm(make):
@@ -300,7 +336,7 @@ def test_scenario_c_unbacked_proposal_fails_closed(make):
     spoken(c, sid, r["utterance_id"])
     r2 = turn(c, sid, "haan")
     assert models.calls[2]["contents"][-2].parts[0].text == UNBACKED_REPLY
-    end = next(e for e in r2["events"] if e["t"] == "tool" and e["phase"] == "end")
+    end = tool_ends(r2["events"])[0]
     assert end["result"]["status"] == "rejected" and item(app, PURCHASE) == "missing"
 
 
