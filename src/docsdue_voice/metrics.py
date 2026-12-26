@@ -25,6 +25,7 @@ class SessionMetrics:
     tool_cancellations: int = 0
     proposal_repeats: int = 0
     proposal_repeat_max: int = 0
+    model_calls: Counter = field(default_factory=Counter)
 
     def record_turn(self, latency_ms: float | None) -> None:
         self.turns += 1
@@ -33,6 +34,10 @@ class SessionMetrics:
 
     def record_tool(self, name: str, ms: float) -> None:
         self.tool_ms[name].append(ms)
+
+    def record_model(self, model: str) -> None:
+        """Count which brain model actually produced a reply."""
+        self.model_calls[model] += 1
 
     def record_usage(self, usage) -> None:
         """Accumulate token counts by modality from a types.UsageMetadata."""
@@ -53,6 +58,7 @@ class SessionMetrics:
             "tool_cancellations": self.tool_cancellations,
             "proposal_repeats": self.proposal_repeats,
             "proposal_repeat_max": self.proposal_repeat_max,
+            "model_calls": dict(self.model_calls),
             "tool_ms": {k: _summary(v) for k, v in self.tool_ms.items()},
             "actions_by_status": dict(self.actions_by_status),
             "readback_overlap": _summary(self.readback_overlap),

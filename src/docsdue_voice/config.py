@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     read_model: str = "gemini-3.5-flash-lite"
     read_escalation_model: str = "gemini-3.8-flash"
     brain_model: str = "gemini-3.8-flash"  # fallback loop (PLAN Appendix B)
+    # Tried in order when the primary does not answer at all (a stall or an upstream
+    # 503 after its one retry). Empty means the primary is the only model.
+    brain_fallback_models: str = "gemini-3.5-flash"
     tts_model: str = "gemini-3.8-flash-tts"
     voice_backend: Literal["auto", "live", "fallback"] = "auto"
 
