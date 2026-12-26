@@ -63,15 +63,51 @@ export function notify(text, kind = "error", detail = "") {
   box.replaceChildren(el("span", "alert-icon"), body);
 }
 
+const STAGES = ["stt_finalize_ms", "brain_ms", "tts_first_audio_ms"];
+const round1 = (v) => (v == null || Number.isNaN(v) ? null : Math.round(v * 10) / 10);
+const stat = (xs, p) => (xs.length ? Math.round(percentile(xs, p) * 10) / 10 : null);
+
+// One record per turn. `total_ms` is the client's last speech to the agent's first audio out;
+// the stage fields say where that time went. Nothing here is estimated: a stage with no
+// measurement stays null and is reported as null, never as zero.
 export class Latency {
-  constructor() { this.samples = []; }
-  add(ms) {
-    this.samples.push(ms);
+  constructor() { this.records = []; }
+  add(ms, stages = {}) {
+    const rec = { turn: this.records.length + 1, total_ms: round1(ms) };
+    for (const k of STAGES) rec[k] = round1(stages[k]);
+    for (const [k, v] of Object.entries(stages)) {
+      if (!STAGES.includes(k) && k !== "total_ms") rec[k] = typeof v === "number" ? round1(v) : v;
+    }
+    this.records.push(rec);
+    const totals = this.records.map((r) => r.total_ms).filter((v) => v != null);
     $("latency-chip").textContent = `turn ${fmt(ms)} ms`;
     $("latency-stats").textContent =
-      `p50 ${fmt(percentile(this.samples, 50))} · p95 ${fmt(percentile(this.samples, 95))}` +
-      ` · n ${this.samples.length}`;
+      `p50 ${fmt(stat(totals, 50))} · p95 ${fmt(stat(totals, 95))} · n ${totals.length}`;
+    return rec;
   }
+  summary() {
+    const out = {};
+    for (const k of ["total_ms", ...STAGES]) {
+      const xs = this.records.map((r) => r[k]).filter((v) => typeof v === "number");
+      out[k] = { n: xs.length, p50: stat(xs, 50), p95: stat(xs, 95), min: xs.length ? Math.min(...xs) : null, max: xs.length ? Math.max(...xs) : null };
+    }
+    return out;
+  }
+  toJSON(meta = {}) {
+    return { meta, turns: this.records, summary: this.summary() };
+  }
+}
+
+// Save any object as a JSON file in the browser. Used by the per-call export.
+export function downloadJSON(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ---- transcript ---------------------------------------------------------------------

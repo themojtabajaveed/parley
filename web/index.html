@@ -34,6 +34,15 @@
         Start call
       </button>
       <button id="stop" class="btn btn-quiet" type="button" disabled>End call</button>
+      <label class="ctx-label" for="condition">Condition</label>
+      <div class="ctx-select">
+        <select id="condition" title="Which condition this run is testing">
+          <option value="clean">clean</option>
+          <option value="interrupted">interrupted</option>
+          <option value="noisy">noisy</option>
+        </select>
+      </div>
+      <button id="export-json" class="btn btn-quiet" type="button" disabled title="Download this call's per-turn timings as JSON">Export JSON</button>
     </div>
   </header>
 
@@ -75,7 +84,7 @@
       <div class="card-head">
         <h2 id="call-h">Call</h2>
         <div class="stats">
-          <span class="stat" id="latency-chip" title="From the client's last words to the agent's voice">turn — ms</span>
+          <span class="stat" id="latency-chip" title="From the client's last speech to the agent's first audio out">turn — ms</span>
           <span class="stat" id="latency-stats">p50 — · p95 — · n 0</span>
           <span class="stat mode" title="Active voice backend (from the server's VOICE_BACKEND)" id="backend">…</span>
           <span class="stat" id="voice-out" data-mode="fallback" hidden title="What produced the last spoken reply">audio: —</span>
