@@ -1,0 +1,226 @@
+name: Parley daily run
+
+# Drives the deployed Parley service over HTTPS once a day and records what came back.
+# No secret is used: the service holds its own Gemini credential on Render.
+# The record is appended to runs/index.jsonl and committed, so anyone can read the history
+# from the repository. A failed run opens an issue assigned to the owner.
+#
+# What a run does: health, the client list, a real session, one real turn (the fallback
+# loop's own Devanagari first question), the session state with its token counts, and the
+# audit chain check. Nothing here is a heartbeat: a run that cannot complete a turn fails.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+      timezone: 'Asia/Kolkata'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: parley-daily
+  cancel-in-progress: false
+
+jobs:
+  run:
+    name: Drive the deployed service and record the result
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run the pipeline over HTTPS
+        id: run
+        shell: bash
+        env:
+          BASE: https://parley-kjxm.onrender.com
+          CLIENT_ID: rehan-traders
+          PERIOD: "2026-11"
+          UTTERANCE: "नमस्ते, नवंबर के लिए क्या बाकी है?"
+        run: |
+          set -uo pipefail
+          date_utc="$(date -u +%Y-%m-%d)"
+          started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          t0="$(date +%s%3N)"
+          mkdir -p runs
+          record="runs/${date_utc}.json"
+          steps_file="$(mktemp)"
+          : > "$steps_file"
+
+          now_ms() { date +%s%3N; }
+
+          # One step: name, then the curl arguments. Records status, timing and a short detail.
+          call() {
+            local name="$1"; shift
+            local out http ms began
+            out="$(mktemp)"
+            began="$(now_ms)"
+            http="$(curl --silent --show-error --location \
+              --connect-timeout 15 --max-time 120 \
+              --output "$out" --write-out '%{http_code}' "$@" || echo 000)"
+            ms=$(( $(now_ms) - began ))
+            printf '%s\t%s\t%s\t%s\n' "$name" "$http" "$ms" "$out" >> "$steps_file"
+            printf '%s: HTTP %s in %s ms\n' "$name" "$http" "$ms" >&2
+            cat "$out"
+          }
+
+          # Body as compact JSON, or an empty object when the body was not JSON at all.
+          as_json() { jq -c '.' 2>/dev/null || echo '{}'; }
+
+          # The free instance sleeps. Boot it before the run, and keep 502/503 during boot
+          # separate from a 503 from the pipeline itself.
+          boot_attempts=0
+          for attempt in $(seq 1 8); do
+            boot_attempts="$attempt"
+            body="$(curl --silent --location --connect-timeout 10 --max-time 30 \
+              --write-out '\n%{http_code}' "${BASE}/healthz" || echo "000")"
+            code="$(printf '%s' "$body" | tail -n1)"
+            if [ "$code" = "200" ]; then
+              echo "Service awake on attempt ${attempt}."
+              break
+            fi
+            echo "Health attempt ${attempt}/8 returned HTTP ${code}."
+            if [ "$attempt" -lt 8 ]; then sleep 25; fi
+          done
+
+          health_out="$(call health --request GET "${BASE}/healthz")"
+          clients_out="$(call clients --request GET "${BASE}/api/clients")"
+
+          session_out="$(call session --request POST -H 'Content-Type: application/json' \
+            -d "{\"client_id\":\"${CLIENT_ID}\",\"period\":\"${PERIOD}\"}" \
+            "${BASE}/api/fallback/sessions")"
+          session_id="$(printf '%s' "$session_out" | jq -r '.session_id // empty')"
+
+          turn_http="000"
+          turn_out=""
+          if [ -n "$session_id" ]; then
+            turn_out="$(call turn --request POST -H 'Content-Type: application/json' \
+              -d "$(jq -cn --arg t "$UTTERANCE" '{text: $t}')" \
+              "${BASE}/api/fallback/sessions/${session_id}/turn")"
+            turn_http="$(awk -F'\t' '$1=="turn"{print $2}' "$steps_file")"
+            state_out="$(call state --request GET "${BASE}/api/sessions/${session_id}/state")"
+          else
+            state_out='{}'
+            echo "No session was created, so no turn was attempted."
+          fi
+          audit_out="$(call audit --request GET "${BASE}/api/audit/verify")"
+
+          finished="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          duration_s=$(( ($(now_ms) - t0) / 1000 ))
+
+          # The run is a success only when the turn itself answered with 200.
+          outcome="failure"
+          if [ "$turn_http" = "200" ]; then outcome="success"; fi
+
+          jq -n \
+            --arg date "$date_utc" \
+            --arg started "$started" \
+            --arg finished "$finished" \
+            --argjson duration_s "$duration_s" \
+            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --arg base "$BASE" \
+            --arg client "$CLIENT_ID" \
+            --arg period "$PERIOD" \
+            --arg utterance "$UTTERANCE" \
+            --arg session_id "$session_id" \
+            --argjson boot_attempts "$boot_attempts" \
+            --arg outcome "$outcome" \
+            --arg turn_http "$turn_http" \
+            --slurpfile clients <(printf '%s' "$clients_out" | as_json) \
+            --slurpfile turn <(printf '%s' "$turn_out" | as_json) \
+            --slurpfile state <(printf '%s' "$state_out" | as_json) \
+            --slurpfile audit <(printf '%s' "$audit_out" | as_json) \
+            --rawfile steps "$steps_file" \
+            '{
+              date: $date,
+              started_at: $started,
+              finished_at: $finished,
+              duration_s: $duration_s,
+              outcome: $outcome,
+              target: $base,
+              run_url: $run_url,
+              processed: {
+                client_id: $client,
+                period: $period,
+                session_id: (if $session_id == "" then null else $session_id end),
+                utterance: $utterance,
+                clients_offered: (($clients[0] // []) | if type == "array" then length else 0 end),
+                checklist: (($state[0].checklist // []) | map({item_id: .item_id, label: .label, status: .status})),
+                ledger_entries: (($state[0].ledger // []) | length),
+                reply: ($turn[0].reply // null),
+                tools: (($turn[0].events // []) | map(select(.t == "tool" and .phase == "start") | .name)),
+                ledger: (($turn[0].events // []) | map(select(.t == "ledger") | {status: .action.status, kind: .action.kind, item: .action.item_id})),
+                tokens: ($state[0].metrics.tokens_by_modality // null),
+                model_call_timing: ($state[0].metrics.tool_ms.brain_call // null),
+                turns: ($state[0].metrics.turns // null)
+              },
+              error: (if $turn_http == "200" then null
+                      else ($turn[0].error // "turn did not return 200") end),
+              turn_http: ($turn_http | tonumber),
+              boot_attempts: $boot_attempts,
+              audit: ($audit[0] // null),
+              steps: ($steps | split("\n") | map(select(length > 0) | split("\t")
+                        | {name: .[0], http: (.[1] | tonumber), ms: (.[2] | tonumber)})),
+              notes: "Driven over HTTPS against the deployed service. No secret is used here; the service holds its own model credential."
+            }' > "$record"
+
+          jq -c . "$record" >> runs/index.jsonl
+          rm -f "$steps_file"
+          cat "$record"
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+          echo "record=${record}" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the record even if the commit is refused
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parley-run-${{ github.run_id }}
+          path: runs/
+          retention-days: 90
+
+      - name: Commit the record
+        if: always() && steps.run.outputs.record != ''
+        shell: bash
+        run: |
+          set -uo pipefail
+          git config user.name "Mojtaba Javeed Siddiqui"
+          git config user.email "192352487+themojtabajaveed@users.noreply.github.com"
+          git add runs
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git commit -m "Record the Parley run for ${{ steps.run.outputs.record }}"
+          git push
+
+      - name: Open an issue for a failed run
+        if: always() && steps.run.outputs.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          record="${{ steps.run.outputs.record }}"
+          title="Parley daily run failed: ${{ steps.run.outputs.record }}"
+          body="$(mktemp)"
+          {
+            echo "The daily run against https://parley-kjxm.onrender.com did not complete a turn."
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo '```json'
+            cat "$record"
+            echo '```'
+          } > "$body"
+          gh issue create --title "$title" --body-file "$body" --assignee themojtabajaveed
+
+      - name: Fail the job when the run failed
+        if: always() && steps.run.outputs.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::The run did not complete a turn. See ${{ steps.run.outputs.record }}."
+          exit 1

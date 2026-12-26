@@ -230,11 +230,15 @@ def test_tts_quota_tells_the_client_to_use_browser_speech(make):
 def test_overload_503_is_retried_once_then_reported(make):
     busy = errors.ServerError(503, {"error": {"code": 503, "message": "high demand",
                                               "status": "UNAVAILABLE"}})  # fmt: skip
-    c, sid, models, app = make([busy, model_says(text("Namaste.")), busy, busy])
+    # two models, two attempts each: the primary's retry, then the fallback model's
+    c, sid, models, app = make([busy, model_says(text("Namaste."))] + [busy] * 4)
     app.state.brain.sleep = _no_sleep
     assert turn(c, sid, "namaste")["reply"] == "Namaste." and len(models.calls) == 2
     r = c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": "phir se"})
-    assert r.status_code == 503 and r.json()["error"] == "model_busy" and len(models.calls) == 4
+    assert r.status_code == 503 and r.json()["error"] == "model_busy" and len(models.calls) == 6
+    assert [c["model"] for c in models.calls[2:]] == [
+        "gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash"
+    ]
 
 
 async def _no_sleep(_s):
@@ -260,12 +264,10 @@ def test_a_hanging_model_call_times_out_with_a_busy_reply(make):
     t0 = time.perf_counter()
     r = c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": "namaste"})
     assert time.perf_counter() - t0 < 5  # returned, did not hang for the 30 s call
-    assert r.status_code == 503
-    busy = "The assistant is busy right now. Please try again in a moment."
-    assert r.json() == {"error": "model_busy", "upstream_status": None, "message": busy}
-    assert len(hanging.calls) == 1  # a timeout is not retried
-    assert turn(c, sid, "namaste")["reply"] == "Namaste."  # history rolled back, next turn fine
-    assert len(hanging.calls[1]["contents"]) == 1
+    # the stalled model is not retried, but the next model answers the turn
+    assert r.status_code == 200 and r.json()["reply"] == "Namaste."
+    assert r.json()["model"] == "gemini-3.5-flash"
+    assert [c["model"] for c in hanging.calls] == ["gemini-3.8-flash", "gemini-3.5-flash"]
 
 
 # ---- server-side check: a reply may not present itself as a proposal that does not exist ----
