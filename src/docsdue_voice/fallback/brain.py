@@ -73,6 +73,7 @@ class FallbackSession:
     utterances: dict[str, dict] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    model_used: str | None = None
 
     async def emit(self, kind: str, **fields) -> None:
         self.events.append({"t": kind, **fields})
@@ -127,13 +128,43 @@ class Brain:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
 
+    def models(self) -> list[str]:
+        """The primary brain model, then any fallback models, in order and without repeats."""
+        primary = self.settings.brain_model
+        extra = [
+            m.strip()
+            for m in (self.settings.brain_fallback_models or "").split(",")
+            if m.strip()
+        ]
+        return [primary] + [m for m in extra if m != primary]
+
     async def _generate(self, sess: FallbackSession, allow_tools: bool) -> types.Content:
+        """Ask the primary model; when it does not answer at all, ask the next one.
+
+        A model that stalls (the 25 s guard) or keeps returning 503 has not answered, so the
+        turn moves on to the next model rather than failing while a working one is listed.
+        A 429 is a quota limit shared by the key, so it is never retried on another model.
+        """
+        last: BrainError | None = None
+        for model in self.models():
+            try:
+                return await self._generate_with(sess, allow_tools, model)
+            except BrainError as e:
+                if e.code not in ("model_busy", "model_error"):
+                    raise
+                last = e
+                await sess.emit("error", code="model_unavailable", message=model)
+        raise last or BrainError("model_busy", None)
+
+    async def _generate_with(
+        self, sess: FallbackSession, allow_tools: bool, model: str
+    ) -> types.Content:
         for attempt in range(2):  # one backed-off retry on 503 (overload); never on 429
             t0 = self.timer()
             try:
                 resp = await asyncio.wait_for(
                     self.client.aio.models.generate_content(
-                        model=self.settings.brain_model,
+                        model=model,
                         contents=sess.history,
                         config=self.config(sess.ctx, allow_tools=allow_tools),
                     ),
@@ -150,6 +181,8 @@ class Brain:
                 raise BrainError(code, e.code) from None
             finally:
                 sess.metrics.record_tool("brain_call", round((self.timer() - t0) * 1000, 1))
+        sess.model_used = model
+        sess.metrics.record_model(model)
         if resp.usage_metadata:
             sess.metrics.record_usage(resp.usage_metadata)
         cand = resp.candidates[0] if resp.candidates else None
@@ -223,6 +256,7 @@ class Brain:
             sess.metrics.turns += 1
             return {
                 "reply": reply,
+                "model": sess.model_used,
                 "utterance_id": uid,
                 "events": sess.events[first_event:],
                 "ms": ms,
