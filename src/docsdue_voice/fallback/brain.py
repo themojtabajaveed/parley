@@ -26,6 +26,7 @@ from docsdue_voice.tools.router import SessionContext, ToolRouter
 MAX_TOOL_ROUNDS = 5
 OVERLOAD_RETRY_S = 2.0
 CALL_TIMEOUT_S = 25.0  # per model call; a voice turn must never hang (a 300 s hang was seen)
+PRIMARY_TIMEOUT_S = 6.0  # a primary that has not answered by now is abandoned for the next model
 BUSY_MESSAGE = "The assistant is busy right now. Please try again in a moment."
 MAX_REPLY_CHARS = 600
 FALLBACK_ADDENDUM = """
@@ -106,12 +107,14 @@ class Brain:
         timer: Callable[[], float] = time.perf_counter,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         call_timeout_s: float = CALL_TIMEOUT_S,
+        primary_timeout_s: float = PRIMARY_TIMEOUT_S,
     ) -> None:
         self.settings = settings
         self.client = client
         self.timer = timer
         self.sleep = sleep
         self.call_timeout_s = call_timeout_s
+        self.primary_timeout_s = primary_timeout_s
 
     def config(self, ctx: SessionContext, *, allow_tools: bool) -> types.GenerateContentConfig:
         mode = (
@@ -144,9 +147,11 @@ class Brain:
         A 429 is a quota limit shared by the key, so it is never retried on another model.
         """
         last: BrainError | None = None
-        for model in self.models():
+        for position, model in enumerate(self.models()):
+            # The primary gets a short budget: an unresponsive model must not hold the turn.
+            budget = self.primary_timeout_s if position == 0 else self.call_timeout_s
             try:
-                return await self._generate_with(sess, allow_tools, model)
+                return await self._generate_with(sess, allow_tools, model, budget)
             except BrainError as e:
                 if e.code not in ("model_busy", "model_error"):
                     raise
@@ -155,7 +160,7 @@ class Brain:
         raise last or BrainError("model_busy", None)
 
     async def _generate_with(
-        self, sess: FallbackSession, allow_tools: bool, model: str
+        self, sess: FallbackSession, allow_tools: bool, model: str, budget_s: float
     ) -> types.Content:
         for attempt in range(2):  # one backed-off retry on 503 (overload); never on 429
             t0 = self.timer()
@@ -166,7 +171,7 @@ class Brain:
                         contents=sess.history,
                         config=self.config(sess.ctx, allow_tools=allow_tools),
                     ),
-                    timeout=self.call_timeout_s,
+                    timeout=budget_s,
                 )
                 break
             except TimeoutError:  # no retry: the client has already waited long enough

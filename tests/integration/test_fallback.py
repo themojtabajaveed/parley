@@ -264,6 +264,7 @@ def test_a_hanging_model_call_times_out_with_a_busy_reply(make):
     hanging = HangingModels(models.script)
     app.state.brain.client.aio.models = hanging
     app.state.brain.call_timeout_s = 0.2
+    app.state.brain.primary_timeout_s = 0.2
     t0 = time.perf_counter()
     r = c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": "namaste"})
     assert time.perf_counter() - t0 < 5  # returned, did not hang for the 30 s call
