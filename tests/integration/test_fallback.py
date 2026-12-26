@@ -237,7 +237,10 @@ def test_overload_503_is_retried_once_then_reported(make):
     r = c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": "phir se"})
     assert r.status_code == 503 and r.json()["error"] == "model_busy" and len(models.calls) == 6
     assert [c["model"] for c in models.calls[2:]] == [
-        "gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash"
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash",
     ]
 
 

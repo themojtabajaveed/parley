@@ -132,9 +132,7 @@ class Brain:
         """The primary brain model, then any fallback models, in order and without repeats."""
         primary = self.settings.brain_model
         extra = [
-            m.strip()
-            for m in (self.settings.brain_fallback_models or "").split(",")
-            if m.strip()
+            m.strip() for m in (self.settings.brain_fallback_models or "").split(",") if m.strip()
         ]
         return [primary] + [m for m in extra if m != primary]
 
