@@ -119,9 +119,13 @@ class ToolRouter:
             "undo_action": (ActionArgs, self._undo),
         }
 
-    async def dispatch(self, name: str, args: dict | None, call_id: str | None) -> dict:
+    async def dispatch(
+        self, name: str, args: dict | None, call_id: str | None, *, source: str | None = None
+    ) -> dict:
+        """Run one tool. `source` marks a call the server made itself, such as a prefetch."""
         t0 = self.timer()
-        await self.emit("tool", phase="start", name=name, call_id=call_id, args=args or {})
+        extra = {"source": source} if source else {}
+        await self.emit("tool", phase="start", name=name, call_id=call_id, args=args or {}, **extra)
         try:
             if name not in self._handlers:
                 result = {"status": "error", "reason": f"unknown tool {name}"}
@@ -139,7 +143,9 @@ class ToolRouter:
             result = {"status": "error", "reason": f"{type(e).__name__}: {e}"}
         ms = round((self.timer() - t0) * 1000, 1)
         self.metrics.record_tool(name, ms)
-        await self.emit("tool", phase="end", name=name, call_id=call_id, result=result, ms=ms)
+        await self.emit(
+            "tool", phase="end", name=name, call_id=call_id, result=result, ms=ms, **extra
+        )
         return result
 
     # ---- helpers ---------------------------------------------------------------------

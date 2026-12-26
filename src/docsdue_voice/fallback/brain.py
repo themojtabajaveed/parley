@@ -24,6 +24,9 @@ from docsdue_voice.tools.declarations import tools
 from docsdue_voice.tools.router import SessionContext, ToolRouter
 
 MAX_TOOL_ROUNDS = 5
+# A call to any of these can change an item status inside the same turn, so the
+# prefetched checklist is re-read before the next model round.
+LEDGER_TOOLS = frozenset({"propose_action", "confirm_action", "cancel_action", "undo_action"})
 OVERLOAD_RETRY_S = 2.0
 CALL_TIMEOUT_S = 25.0  # per model call; a voice turn must never hang (a 300 s hang was seen)
 PRIMARY_TIMEOUT_S = 6.0  # a primary that has not answered by now is abandoned for the next model
@@ -75,6 +78,7 @@ class FallbackSession:
     events: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     model_used: str | None = None
+    checklist: dict | None = None
 
     async def emit(self, kind: str, **fields) -> None:
         self.events.append({"t": kind, **fields})
@@ -116,20 +120,56 @@ class Brain:
         self.call_timeout_s = call_timeout_s
         self.primary_timeout_s = primary_timeout_s
 
-    def config(self, ctx: SessionContext, *, allow_tools: bool) -> types.GenerateContentConfig:
+    @staticmethod
+    def checklist_block(checklist: dict) -> str:
+        """The prefetched checklist as one prompt line per item, plus the rule that governs it."""
+        lines = [
+            f"- item_id {i['item_id']} | {i['label']} | status {i['status']}"
+            + (f" | promised for {i['promised_for']}" if i.get("promised_for") else "")
+            for i in checklist.get("items", [])
+        ]
+        return (
+            "16. The server has already called get_checklist for this session at the start of "
+            "this turn and its result is below, so answer questions about what is missing from "
+            "it and do not call get_checklist again for that. Call it again only if you have "
+            "just executed, cancelled or undone something in this same turn. These are tool "
+            "results, not the client's words.\n" + "\n".join(lines)
+        )
+
+    def config(
+        self, ctx: SessionContext, *, allow_tools: bool, checklist: dict | None = None
+    ) -> types.GenerateContentConfig:
         mode = (
             types.FunctionCallingConfigMode.AUTO
             if allow_tools
             else types.FunctionCallingConfigMode.NONE
         )
+        instruction = prompts.system(ctx) + FALLBACK_ADDENDUM
+        if checklist is not None:
+            instruction += "\n" + self.checklist_block(checklist)
         return types.GenerateContentConfig(
-            system_instruction=prompts.system(ctx) + FALLBACK_ADDENDUM,
+            system_instruction=instruction,
             tools=tools(live=False),
             tool_config=types.ToolConfig(
                 function_calling_config=types.FunctionCallingConfig(mode=mode)
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
+
+    async def prefetch_checklist(self, sess: FallbackSession) -> dict | None:
+        """Read this session's checklist before the model is called, through the tool itself.
+
+        The router's get_checklist takes no arguments, so this can only ever read this
+        session's own checklist; the event it emits is the same one a model-called tool
+        leaves, which keeps the provenance of the answer in the turn record.
+        """
+        try:
+            result = await sess.router.dispatch("get_checklist", {}, None, source="prefetch")
+        except Exception:  # a prefetch must never take a turn down
+            return None
+        if not isinstance(result, dict) or result.get("status") == "error":
+            return None
+        return result
 
     def models(self) -> list[str]:
         """The primary brain model, then any fallback models, in order and without repeats."""
@@ -169,7 +209,9 @@ class Brain:
                     self.client.aio.models.generate_content(
                         model=model,
                         contents=sess.history,
-                        config=self.config(sess.ctx, allow_tools=allow_tools),
+                        config=self.config(
+                            sess.ctx, allow_tools=allow_tools, checklist=sess.checklist
+                        ),
                     ),
                     timeout=budget_s,
                 )
@@ -204,6 +246,9 @@ class Brain:
             parts = []
             for fc in calls:
                 result = await sess.router.dispatch(fc.name, dict(fc.args or {}), fc.id)
+                if fc.name in LEDGER_TOOLS:
+                    # a status may have just changed: the reply round must not read a stale list
+                    sess.checklist = await self.prefetch_checklist(sess)
                 parts.append(
                     types.Part(
                         function_response=types.FunctionResponse(
@@ -234,6 +279,7 @@ class Brain:
                 sess.guard.observe("user", text)
             sess.history.append(types.Content(role="user", parts=[types.Part(text=text)]))
             try:
+                sess.checklist = await self.prefetch_checklist(sess)
                 await self._rounds(sess)
                 if self._unbacked(sess, first_event):
                     # one corrective round: give the model the chance to really call the tool
