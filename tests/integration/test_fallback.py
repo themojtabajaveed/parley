@@ -182,11 +182,37 @@ def test_tool_rounds_are_capped_and_the_last_round_forces_text(make):
 
 
 def test_rate_limit_is_reported_and_history_rolled_back(make):
-    quota = errors.ClientError(429, {"error": {"code": 429, "message": "quota",
-                                               "status": "RESOURCE_EXHAUSTED"}})  # fmt: skip
+    quota = errors.ClientError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": "You exceeded your current quota. Please retry in 34s.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaMetric": "generate_content_free_tier_requests",
+                                "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                                "quotaValue": "250",
+                            }
+                        ],
+                    },
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "34s"},
+                ],
+            }
+        },
+    )
     c, sid, models, _ = make([quota, model_says(text("Namaste."))])
     r = c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": "namaste"})
     assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    upstream = r.json()["upstream"]
+    assert upstream["status"] == "RESOURCE_EXHAUSTED"
+    assert upstream["quota_id"] == "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+    assert upstream["quota_value"] == "250" and upstream["retry_delay"] == "34s"
+    assert "namaste" not in json.dumps(upstream)  # the prompt is never echoed back
     assert turn(c, sid, "namaste")["reply"] == "Namaste."
     assert len(models.calls[1]["contents"]) == 1  # the failed turn left nothing behind
 

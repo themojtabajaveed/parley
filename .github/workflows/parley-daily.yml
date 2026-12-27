@@ -11,8 +11,11 @@ name: Parley daily run
 
 on:
   schedule:
-    - cron: '30 3 * * *'
-      timezone: 'Asia/Kolkata'
+    # GitHub Actions cron is UTC. A timezone key under it is ignored, so the time is
+    # written in UTC directly. 09:15 UTC is after midnight Pacific, when the Gemini
+    # requests-per-day quota resets; a run before that can land inside yesterday's
+    # exhausted quota and record a 429 with no measurement in it.
+    - cron: '15 9 * * *'
   workflow_dispatch:
 
 permissions:
@@ -161,6 +164,7 @@ jobs:
               error: (if $turn_http == "200" then null
                       else ($turn[0].error // "turn did not return 200") end),
               turn_http: ($turn_http | tonumber),
+              upstream: ($turn[0].upstream // null),
               boot_attempts: $boot_attempts,
               audit: ($audit[0] // null),
               steps: ($steps | split("\n") | map(select(length > 0) | split("\t")

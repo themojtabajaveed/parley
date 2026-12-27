@@ -61,10 +61,45 @@ def claims_proposal(text: str) -> bool:
 
 
 class BrainError(Exception):
-    def __init__(self, code: str, status: int | None = None) -> None:
+    def __init__(
+        self, code: str, status: int | None = None, detail: dict[str, str] | None = None
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.status = status
+        # What the provider said about the failure, named fields only, so a quota error
+        # can be diagnosed from the run record without the prompt or the credential.
+        self.detail = detail or {}
+
+
+def _upstream_detail(e: errors.APIError) -> dict[str, str]:
+    """The provider's own words about a failed call: status, message and the quota fields.
+
+    Only named fields are copied. The request, the prompt and the credential never reach
+    the turn response or the run record; the message is flattened and cut short.
+    """
+    detail: dict[str, str] = {}
+    if isinstance(e.status, str) and e.status:
+        detail["status"] = e.status
+    if isinstance(e.message, str) and e.message:
+        detail["message"] = " ".join(e.message.split())[:300]
+    body = e.details if isinstance(e.details, dict) else {}
+    error = body.get("error", body)
+    items = error.get("details") if isinstance(error, dict) else None
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("@type", ""))
+        if kind.endswith("QuotaFailure"):
+            violations = item.get("violations") or []
+            first = violations[0] if violations and isinstance(violations[0], dict) else None
+            if first is not None:
+                for key, field in (("quota_id", "quotaId"), ("quota_value", "quotaValue")):
+                    if isinstance(first.get(field), str):
+                        detail[key] = first[field]
+        elif kind.endswith("RetryInfo") and isinstance(item.get("retryDelay"), str):
+            detail["retry_delay"] = item["retryDelay"]
+    return detail
 
 
 @dataclass
@@ -218,12 +253,12 @@ class Brain:
                 break
             except TimeoutError:  # no retry: the client has already waited long enough
                 raise BrainError("model_busy", None) from None
-            except errors.APIError as e:  # status only: never echo request details
+            except errors.APIError as e:  # named fields only: never echo request details
                 if e.code == 503 and attempt == 0:
                     await self.sleep(OVERLOAD_RETRY_S)
                     continue
                 code = {429: "rate_limited", 503: "model_busy"}.get(e.code, "model_error")
-                raise BrainError(code, e.code) from None
+                raise BrainError(code, e.code, _upstream_detail(e)) from None
             finally:
                 sess.metrics.record_tool("brain_call", round((self.timer() - t0) * 1000, 1))
         sess.model_used = model
