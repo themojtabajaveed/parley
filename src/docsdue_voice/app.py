@@ -93,7 +93,11 @@ class TtsBody(_Body):
 
 def _brain_error(e: BrainError) -> JSONResponse:
     status = {"rate_limited": 429, "model_busy": 503}.get(e.code, 502)
-    body = {"error": e.code, "upstream_status": e.status}
+    body: dict[str, object] = {"error": e.code, "upstream_status": e.status}
+    if e.detail:
+        # Status, message, quota id and retry delay as the provider gave them. Named
+        # fields only, so no prompt and no credential is ever echoed back.
+        body["upstream"] = e.detail
     if e.code in ("model_busy", "rate_limited"):
         body["message"] = BUSY_MESSAGE
     return JSONResponse(body, status_code=status)
