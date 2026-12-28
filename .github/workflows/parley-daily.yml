@@ -11,11 +11,13 @@ name: Parley daily run
 
 on:
   schedule:
-    # GitHub Actions cron is UTC. A timezone key under it is ignored, so the time is
-    # written in UTC directly. 09:15 UTC is after midnight Pacific, when the Gemini
-    # requests-per-day quota resets; a run before that can land inside yesterday's
-    # exhausted quota and record a 429 with no measurement in it.
-    - cron: '15 9 * * *'
+    # 15:15 Asia/Kolkata, which is 09:45 UTC. The point is the hour, not the clock:
+    # the Gemini requests-per-day quota resets at midnight Pacific, which is 13:30 IST
+    # (08:00 UTC), and a run before that reset spends the previous day's exhausted
+    # quota and records a 429 with no measurement in it. 15:15 IST sits after the reset
+    # whether the timezone key is applied or the expression is read as UTC.
+    - cron: '15 15 * * *'
+      timezone: 'Asia/Kolkata'
   workflow_dispatch:
 
 permissions:
