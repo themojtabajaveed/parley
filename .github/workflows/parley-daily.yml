@@ -84,7 +84,10 @@ jobs:
           # The turn is the only call that can spend two model budgets in one round and
           # two rounds in one turn, so its bound is set above a real turn rather than at
           # the old 120 s, which a slow-but-working model would have failed on the client.
-          TURN_MAX_S=300
+          # A turn can spend three model calls in one round (the primary, then the fallback's
+          # 503 retry) and two rounds when the first one calls a tool: 6 x 60 s plus backoff.
+          # Measured on 29 Dec: three calls at 60 s each, 185 s for the failed turn.
+          TURN_MAX_S=600
           call() {
             local name="$1"; shift
             local max_s="${CALL_MAX_S:-120}"
