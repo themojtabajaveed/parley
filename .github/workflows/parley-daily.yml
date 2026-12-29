@@ -48,11 +48,33 @@ jobs:
           UTTERANCE: "नमस्ते, नवंबर के लिए क्या बाकी है?"
         run: |
           set -uo pipefail
-          date_utc="$(date -u +%Y-%m-%d)"
           started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           t0="$(date +%s%3N)"
           mkdir -p runs
+
+          # The slot this run is for, not the UTC date at fire time. GitHub fires scheduled
+          # runs late, sometimes past midnight, and the UTC date then names the next day:
+          # the run gets filed under a day it was not for and overwrites that day's record.
+          # Use the most recent occurrence of the 15:15 Asia/Kolkata schedule at or before
+          # now, which is yesterday when a scheduled run lands before 15:15 local time.
+          ist_hm="$(TZ=Asia/Kolkata date +%H%M)"
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] && [ "$((10#$ist_hm))" -lt 1515 ]; then
+            date_utc="$(TZ=Asia/Kolkata date -d 'yesterday' +%Y-%m-%d)"
+          else
+            date_utc="$(TZ=Asia/Kolkata date +%Y-%m-%d)"
+          fi
           record="runs/${date_utc}.json"
+
+          # Never replace a record that is already there. A second run for the same slot is
+          # a scheduling problem to look at, not something to write over the first result.
+          if [ -e "$record" ]; then
+            echo "::error::${record} already exists, so run ${GITHUB_RUN_ID} will not overwrite it. Nothing was recorded and the service was not called."
+            echo "conflict=${record}" >> "$GITHUB_OUTPUT"
+            echo "outcome=failure" >> "$GITHUB_OUTPUT"
+            echo "record=" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
           steps_file="$(mktemp)"
           : > "$steps_file"
 
@@ -211,22 +233,36 @@ jobs:
         run: |
           set -uo pipefail
           record="${{ steps.run.outputs.record }}"
-          title="Parley daily run failed: ${{ steps.run.outputs.record }}"
+          conflict="${{ steps.run.outputs.conflict }}"
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           body="$(mktemp)"
-          {
-            echo "The daily run against https://parley-kjxm.onrender.com did not complete a turn."
-            echo
-            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo
-            echo '```json'
-            cat "$record"
-            echo '```'
-          } > "$body"
+          if [ -n "$conflict" ]; then
+            # The run id keeps two issues for one day distinguishable.
+            title="Parley daily run skipped: ${conflict} already exists (run ${{ github.run_id }})"
+            {
+              echo "This run found ${conflict} already in the repository and refused to overwrite it."
+              echo
+              echo "Run: ${run_url}"
+              echo
+              echo "Nothing was recorded and the deployed service was not called. Look at why two runs were scheduled for the same slot."
+            } > "$body"
+          else
+            title="Parley daily run failed: ${record} (run ${{ github.run_id }})"
+            {
+              echo "The daily run against https://parley-kjxm.onrender.com did not complete a turn."
+              echo
+              echo "Run: ${run_url}"
+              echo
+              echo '```json'
+              cat "$record"
+              echo '```'
+            } > "$body"
+          fi
           gh issue create --title "$title" --body-file "$body" --assignee themojtabajaveed
 
       - name: Fail the job when the run failed
         if: always() && steps.run.outputs.outcome == 'failure'
         shell: bash
         run: |
-          echo "::error::The run did not complete a turn. See ${{ steps.run.outputs.record }}."
+          echo "::error::The run did not complete a turn. See ${{ steps.run.outputs.record || steps.run.outputs.conflict }}."
           exit 1
