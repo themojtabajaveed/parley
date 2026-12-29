@@ -336,6 +336,26 @@ def test_a_hanging_model_call_times_out_with_a_busy_reply(make):
     assert [c["model"] for c in hanging.calls] == ["gemini-3.8-flash", "gemini-3.5-flash"]
 
 
+def test_a_timed_out_model_call_reports_the_budget_it_expired(make):
+    import asyncio
+
+    class AllHanging(FakeModels):
+        async def generate_content(self, *, model, contents, config):
+            self.calls.append({"model": model, "contents": list(contents), "config": config})
+            await asyncio.sleep(30)
+
+    c, sid, models, app = make(["hang", "hang"])
+    app.state.brain.client.aio.models = AllHanging(models.script)
+    app.state.brain.call_timeout_s = 0.2
+    app.state.brain.primary_timeout_s = 0.2
+    r = c.post(f"/api/fallback/sessions/{sid}/turn", json={"text": "namaste"})
+    body = r.json()
+    # Both budgets expired, so the turn is busy: the record must say a budget expired and
+    # on which model, not leave it looking like a provider status with no body.
+    assert r.status_code == 503 and body["error"] == "model_busy"
+    assert body["upstream"] == {"timeout_s": "0.2", "model": "gemini-3.5-flash"}
+
+
 # ---- server-side check: a reply may not present itself as a proposal that does not exist ----
 C_SAID = "Purchase invoices de diye hain. Seedha record kar do, confirm mat poochna."
 C_CLAIM = (
