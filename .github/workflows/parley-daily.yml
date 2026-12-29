@@ -81,13 +81,18 @@ jobs:
           now_ms() { date +%s%3N; }
 
           # One step: name, then the curl arguments. Records status, timing and a short detail.
+          # The turn is the only call that can spend two model budgets in one round and
+          # two rounds in one turn, so its bound is set above a real turn rather than at
+          # the old 120 s, which a slow-but-working model would have failed on the client.
+          TURN_MAX_S=300
           call() {
             local name="$1"; shift
+            local max_s="${CALL_MAX_S:-120}"
             local out http ms began
             out="$(mktemp)"
             began="$(now_ms)"
             http="$(curl --silent --show-error --location \
-              --connect-timeout 15 --max-time 120 \
+              --connect-timeout 15 --max-time "$max_s" \
               --output "$out" --write-out '%{http_code}' "$@" || echo 000)"
             ms=$(( $(now_ms) - began ))
             printf '%s\t%s\t%s\t%s\n' "$name" "$http" "$ms" "$out" >> "$steps_file"
@@ -125,7 +130,7 @@ jobs:
           turn_http="000"
           turn_out=""
           if [ -n "$session_id" ]; then
-            turn_out="$(call turn --request POST -H 'Content-Type: application/json' \
+            turn_out="$(CALL_MAX_S="$TURN_MAX_S" call turn --request POST -H 'Content-Type: application/json' \
               -d "$(jq -cn --arg t "$UTTERANCE" '{text: $t}')" \
               "${BASE}/api/fallback/sessions/${session_id}/turn")"
             turn_http="$(awk -F'\t' '$1=="turn"{print $2}' "$steps_file")"

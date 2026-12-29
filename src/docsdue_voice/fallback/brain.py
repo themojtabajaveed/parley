@@ -28,8 +28,12 @@ MAX_TOOL_ROUNDS = 5
 # prefetched checklist is re-read before the next model round.
 LEDGER_TOOLS = frozenset({"propose_action", "confirm_action", "cancel_action", "undo_action"})
 OVERLOAD_RETRY_S = 2.0
-CALL_TIMEOUT_S = 25.0  # per model call; a voice turn must never hang (a 300 s hang was seen)
-PRIMARY_TIMEOUT_S = 6.0  # a primary that has not answered by now is abandoned for the next model
+# Measured on 2026-12-29 with a real turn's own request (system instruction, five tools, the
+# Devanagari first question) against the primary: one call answered in 40.1 s, and the same
+# call took more than 48.6 s minutes later. The old 6 s primary budget abandoned a model that
+# does answer, and the old 25 s call budget was below what the answer costs.
+CALL_TIMEOUT_S = 60.0  # per model call; a voice turn must never hang (a 300 s hang was seen)
+PRIMARY_TIMEOUT_S = 60.0  # a primary that has not answered by now is abandoned for the next model
 BUSY_MESSAGE = "The assistant is busy right now. Please try again in a moment."
 MAX_REPLY_CHARS = 600
 FALLBACK_ADDENDUM = """
@@ -252,7 +256,11 @@ class Brain:
                 )
                 break
             except TimeoutError:  # no retry: the client has already waited long enough
-                raise BrainError("model_busy", None) from None
+                # A timeout is not a provider status, so the record must say which budget
+                # expired and on which model; otherwise it looks like a bodyless 503.
+                raise BrainError(
+                    "model_busy", None, {"timeout_s": f"{budget_s:g}", "model": model}
+                ) from None
             except errors.APIError as e:  # named fields only: never echo request details
                 if e.code == 503 and attempt == 0:
                     await self.sleep(OVERLOAD_RETRY_S)
