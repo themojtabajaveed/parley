@@ -1,0 +1,100 @@
+{
+  "date": "2027-01-01",
+  "started_at": "2027-01-01T17:43:10Z",
+  "finished_at": "2027-01-01T17:45:15Z",
+  "duration_s": 125,
+  "outcome": "success",
+  "target": "https://parley-kjxm.onrender.com",
+  "run_url": "https://github.com/themojtabajaveed/parley/actions/runs/53175073506",
+  "processed": {
+    "client_id": "rehan-traders",
+    "period": "2026-11",
+    "session_id": "cb289017ba34",
+    "utterance": "नमस्ते, नवंबर के लिए क्या बाकी है?",
+    "clients_offered": 2,
+    "checklist": [
+      {
+        "item_id": "sales_invoices",
+        "label": "Sales invoices",
+        "status": "accepted"
+      },
+      {
+        "item_id": "purchase_invoices",
+        "label": "Purchase invoices",
+        "status": "missing"
+      },
+      {
+        "item_id": "bank_statement_business",
+        "label": "Business bank statement",
+        "status": "missing"
+      },
+      {
+        "item_id": "credit_debit_notes",
+        "label": "Credit and debit notes",
+        "status": "missing"
+      },
+      {
+        "item_id": "expense_bills",
+        "label": "Expense bills",
+        "status": "accepted"
+      }
+    ],
+    "ledger_entries": 0,
+    "reply": "Namaste! November ke liye purchase invoices, business bank statement, aur credit and debit notes baaki hain.",
+    "tools": [
+      "get_checklist"
+    ],
+    "ledger": [],
+    "tokens": {
+      "in:TEXT": 1594
+    },
+    "model_call_timing": {
+      "n": 2,
+      "p50": 52202.6,
+      "p95": 59312.689999999995
+    },
+    "turns": 1
+  },
+  "error": null,
+  "turn_http": 200,
+  "upstream": null,
+  "boot_attempts": 1,
+  "audit": {
+    "ok": true,
+    "length": 0,
+    "first_bad_seq": null
+  },
+  "steps": [
+    {
+      "name": "health",
+      "http": 200,
+      "ms": 477
+    },
+    {
+      "name": "clients",
+      "http": 200,
+      "ms": 141
+    },
+    {
+      "name": "session",
+      "http": 200,
+      "ms": 237
+    },
+    {
+      "name": "turn",
+      "http": 200,
+      "ms": 104557
+    },
+    {
+      "name": "state",
+      "http": 200,
+      "ms": 224
+    },
+    {
+      "name": "audit",
+      "http": 200,
+      "ms": 210
+    }
+  ],
+  "notes": "Driven over HTTPS against the deployed service. No secret is used here; the service holds its own model credential."
+}
